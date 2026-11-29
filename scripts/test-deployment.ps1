@@ -44,6 +44,18 @@ try {
     if ($workbench.Content -notmatch '流程工作台' -or !$workbench.Headers['Content-Security-Policy']) { throw 'Workbench entry failed.' }
     $evidence = & $Php @Extensions scripts/smoke.php $baseUrl
     if ($LASTEXITCODE -ne 0) { throw 'HTTP sample failed.' }
+    if ($env:AUTOMATION_TEST_CONNECTOR_BROWSER_REPORT) {
+        $oldReaderToken = $env:AUTOMATION_CONNECTOR_READER_TOKEN
+        try {
+            $connectorReader = & $Php @Extensions bin/automation.php provision deployment test connector-reader operator 1
+            if ($LASTEXITCODE -ne 0) { throw 'Connector reader provisioning failed.' }
+            $env:AUTOMATION_CONNECTOR_READER_TOKEN = ($connectorReader | ConvertFrom-Json).token
+            node scripts/browser-connectors.cjs $baseUrl $env:AUTOMATION_TEST_CONNECTOR_BROWSER_REPORT
+            if ($LASTEXITCODE -ne 0) { throw 'Browser connector scenario failed.' }
+        } finally {
+            $env:AUTOMATION_CONNECTOR_READER_TOKEN = $oldReaderToken
+        }
+    }
     if ($env:AUTOMATION_TEST_BROWSER_REPORT) {
         node scripts/browser-template.cjs $baseUrl $env:AUTOMATION_TEST_BROWSER_REPORT
         if ($LASTEXITCODE -ne 0) { throw 'Browser workbench scenarios failed.' }

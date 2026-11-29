@@ -69,6 +69,12 @@
             <button id="template" class="secondary">导出模板</button>
             <button id="demo-connect" class="secondary">初始化样例连接</button>
           </div>
+          <details id="connection-directory" hidden>
+            <summary>连接器目录</summary>
+            <button id="refresh-connectors" type="button" class="secondary">刷新连接</button>
+            <p id="connector-list-status" role="status" hidden></p>
+            <div id="connector-list"></div>
+          </details>
           <details id="template-import">
             <summary>导入模板</summary>
             <label>模板文件<input id="template-file" type="file" accept=".json,application/json"></label>

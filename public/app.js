@@ -21,6 +21,7 @@ let runQuery = 0;
 let approvalFilters = new URLSearchParams();
 let nextApproval = '';
 let approvalQuery = 0;
+let connectorQuery = 0;
 let templatePreview;
 let batchItems = new Map();
 let preparedBatch;
@@ -79,6 +80,87 @@ function switchTab(runs) {
   el('design-tab').setAttribute('aria-pressed', String(runs === false));
   el('runs-tab').setAttribute('aria-pressed', String(runs === true));
   el('cases-tab').setAttribute('aria-pressed', String(runs === 'cases'));
+}
+
+function connectorCard(connection) {
+  const card = document.createElement('article');
+  card.className = 'connector-card';
+  const alias = document.createElement('h3');
+  alias.textContent = connection.connection;
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  status.textContent = '配置已登记，待核验';
+  card.append(alias, status);
+  if (scope.role !== 'admin') return card;
+
+  const form = document.createElement('form');
+  const sample = document.createElement('input');
+  const label = document.createElement('label');
+  if (connection.capability === 'orders') {
+    label.textContent = '核验订单号';
+    sample.name = 'order_no';
+    sample.maxLength = 32;
+  } else if (connection.capability === 'inbox') {
+    label.textContent = '核验收件地址';
+    sample.name = 'recipient';
+    sample.type = 'email';
+  }
+  if (sample.name) {
+    sample.required = true;
+    sample.autocomplete = 'off';
+    label.append(sample);
+    form.append(label);
+  }
+  const verify = document.createElement('button');
+  verify.className = 'secondary';
+  verify.textContent = '核验配置';
+  form.append(verify);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (verify.getAttribute('aria-disabled') === 'true') return;
+    verify.setAttribute('aria-disabled', 'true');
+    status.textContent = '正在核验';
+    try {
+      const result = await request('connections/' + encodeURIComponent(connection.connection) + '/verify', {
+        revision: connection.revision, fixture: Object.fromEntries(new FormData(form)),
+      });
+      const outcome = {
+        'order-read': '订单读取可用',
+        'recipient-allowed': '收件规则通过',
+        'model-settings': result.credential_configured ? '模型凭据已配置' : '模型凭据未配置',
+      };
+      status.textContent = outcome[result.check] || '未能确认可用状态';
+      form.reset();
+    } catch (error) {
+      status.textContent = error.status === 409 ? '配置已变化，请刷新连接' : '当前样例未通过核验';
+    } finally {
+      verify.removeAttribute('aria-disabled');
+    }
+  });
+  card.append(form);
+  return card;
+}
+
+async function loadConnectorDirectory() {
+  const list = el('connector-list');
+  const status = el('connector-list-status');
+  const expected = session;
+  const query = ++connectorQuery;
+  el('refresh-connectors').disabled = true;
+  list.replaceChildren();
+  status.hidden = false;
+  status.textContent = '正在读取连接';
+  try {
+    const records = await request('connections');
+    if (query !== connectorQuery) return;
+    list.replaceChildren(...records.map(connectorCard));
+    status.hidden = records.length > 0;
+    status.textContent = records.length ? '' : '暂无连接';
+  } catch {
+    if (expected === session && query === connectorQuery) status.textContent = '连接读取失败，请刷新重试';
+  } finally {
+    if (expected === session && query === connectorQuery) el('refresh-connectors').disabled = false;
+  }
 }
 
 function assignGraph(value) {
@@ -397,6 +479,11 @@ action('login', 'submit', async () => {
   el('template-file').value = '';
   el('template-rebind').hidden = true;
   el('template-connections').replaceChildren();
+  el('connection-directory').open = false;
+  el('connection-directory').hidden = true;
+  el('connector-list').replaceChildren();
+  el('connector-list-status').hidden = true;
+  el('refresh-connectors').disabled = false;
   batchItems.clear();
   preparedBatch = viewedBatch = undefined;
   el('batch-id').value = '';
@@ -422,6 +509,7 @@ action('login', 'submit', async () => {
   display('who', scope.actor + ' · ' + scope.role);
   el('node-kind').replaceChildren(...Object.keys(contracts).map((type) => new Option(type, type)));
   for (const id of ['validate', 'add-node', 'save', 'publish', 'activate', 'template', 'template-import']) el(id).hidden = !can('author');
+  el('connection-directory').hidden = !can('author', 'operator', 'approver');
   el('demo-connect').hidden = scope.role !== 'admin' || scope.environment !== 'test';
   el('trial-event').hidden = scope.environment !== 'test' || !can('author', 'operator', 'trigger');
   el('inbox').hidden = !can('operator', 'approver');
@@ -436,6 +524,10 @@ action('login', 'submit', async () => {
   await refreshBatches();
 });
 action('design-tab', 'click', () => switchTab(false));
+el('connection-directory').addEventListener('toggle', () => {
+  if (el('connection-directory').open && can('author', 'operator', 'approver')) void loadConnectorDirectory();
+});
+el('refresh-connectors').addEventListener('click', loadConnectorDirectory);
 action('runs-tab', 'click', async () => {
   switchTab(true);
   if (scope && can('operator', 'author', 'approver')) await runs(true);
@@ -543,6 +635,7 @@ action('demo-connect', 'click', async () => {
   await request('orders/ORD-4001', { state: 'shipped', expected: 0 }).catch((error) => {
     if (!error.message.includes('order version changed')) throw error;
   });
+  if (el('connection-directory').open) await loadConnectorDirectory();
   msg('样例连接和订单已就绪');
 });
 action('trial-event', 'submit', async () => {
