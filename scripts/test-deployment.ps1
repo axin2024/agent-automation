@@ -14,6 +14,9 @@ $dump = Join-Path $MySQLBin 'mysqldump.exe'
 $client = @('--no-defaults', '--protocol=TCP', '--host=127.0.0.1', "--port=$Port")
 $web = $null
 $worker = $null
+$caseModel = $null
+$oldCaseURL = $env:AUTOMATION_CASE_MODEL_URL
+$oldCaseName = $env:AUTOMATION_CASE_MODEL_NAME
 $oldToken = $env:AUTOMATION_SMOKE_TOKEN
 $oldRecovery = $env:AUTOMATION_TEST_RECOVERY_FIXTURE
 $oldDsn = $env:AUTOMATION_MYSQL_DSN
@@ -24,6 +27,15 @@ try {
     $provisioned = & $Php @Extensions bin/automation.php provision deployment test fixture-admin admin 1
     if ($LASTEXITCODE -ne 0) { throw 'Provisioning failed.' }
     $env:AUTOMATION_SMOKE_TOKEN = ($provisioned | ConvertFrom-Json).token
+    if ($env:AUTOMATION_TEST_CASE_BROWSER_REPORT) {
+        $modelListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $modelListener.Start()
+        try { $modelPort = $modelListener.LocalEndpoint.Port } finally { $modelListener.Stop() }
+        $env:AUTOMATION_CASE_MODEL_URL = "http://127.0.0.1:$modelPort/v1/chat/completions"
+        $env:AUTOMATION_CASE_MODEL_NAME = 'bounded-fixture'
+        $caseModel = Start-Process -FilePath $Php -ArgumentList @('-S',"127.0.0.1:$modelPort",'tests/fixtures/case-model.php') `
+            -WorkingDirectory $project -RedirectStandardError (Join-Path $Fixture 'case-model.log') -PassThru -WindowStyle Hidden
+    }
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     try { $httpPort = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
@@ -129,9 +141,11 @@ try {
     }
     Write-Output $evidence
 } finally {
-    foreach ($child in @($worker, $web)) { if ($child -and !$child.HasExited) { Stop-Process -InputObject $child } }
+    foreach ($child in @($worker, $web, $caseModel)) { if ($child -and !$child.HasExited) { Stop-Process -InputObject $child } }
     $env:AUTOMATION_SMOKE_TOKEN = $oldToken
     $env:AUTOMATION_TEST_RECOVERY_FIXTURE = $oldRecovery
     $env:AUTOMATION_MYSQL_DSN = $oldDsn
     $env:MYSQL_PWD = $oldPwd
+    $env:AUTOMATION_CASE_MODEL_URL = $oldCaseURL
+    $env:AUTOMATION_CASE_MODEL_NAME = $oldCaseName
 }

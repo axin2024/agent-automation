@@ -4,6 +4,8 @@ const stages = { investigating: '调查中', 'needs-evidence': '待补件', revi
   'awaiting-votes': '待批准', 'ready-to-dispatch': '待执行', reconcile: '待查单', closed: '已办结' };
 const taskNames = { investigate: '调查', 'review-operations': '运营复核', 'review-finance': '财务复核', decision: '拟办' };
 const assistantNames = { classify: '案件分类', investigate: '调查摘要', recommend: '拟办意见' };
+const assistantStates = { pending: '等待模型', ready: '可供复核', 'needs-human': '需要人工判断',
+  interrupted: '调用中断', stale: '对应旧证据', superseded: '已被人工修订' };
 const taskStages = { investigate: ['investigating', 'needs-evidence'], 'review-operations': ['review'], 'review-finance': ['review'], decision: ['decision'] };
 const assistantGroups = { classify: ['investigate'], investigate: ['investigate', 'review-operations'], recommend: ['review-finance', 'decision'] };
 const assignmentActions = { assign: '分派', transfer: '转派', delegate: '授权代办', revoke: '撤销代办', complete: '完成', claim: '认领' };
@@ -250,7 +252,7 @@ async function openCase(id, focus = false) {
   }
   if (currentEvidence) el('case-jumps').append(caseButton(`查看最新可见证据 v${currentEvidence.evidence_rev}`,
     () => showCaseTarget('case-evidence-panel', 'evidence-' + currentEvidence.evidence_id)));
-  el('case-suggestions').replaceChildren(...proposals.map((proposal) => assistantCard(proposal, assistantOpen)));
+  renderAssistantOpinions(proposals, assistantOpen);
   el('case-decisions').replaceChildren(...decisions.map(decisionCard));
   el('case-links').replaceChildren(...record.runs.map((run) => caseCard(run.flow + ' v' + run.graph_revision + ' · ' + run.state,
     run.run + ' · ' + run.actor + ' · ' + caseTime(run.linked_at))));
@@ -364,27 +366,74 @@ function timelineCard(event) {
   return card;
 }
 
-function assistantCard(proposal, canEdit) {
-  const card = caseCard(assistantNames[proposal.assistant_role] + ' · ' + (proposal.based_on ? '人工修订' : '助手建议') + ' · ' + proposal.state,
-    [proposal.suggestion?.label, proposal.suggestion?.reason, proposal.actor, proposal.usage?.model, caseTime(proposal.created_at)].filter(Boolean).join(' · '));
-  card.append(caseText('small', proposal.proposal_id));
-  if (proposal.based_on) card.append(caseText('small', '原意见 ' + proposal.based_on));
-  if (proposal.suggestion?.note) card.append(caseText('p', proposal.suggestion.note));
-  for (const citation of proposal.suggestion?.citations ?? []) {
-    card.append(caseButton(citation.kind + ' · ' + citation.source, () => showCaseTarget('case-evidence-panel', 'evidence-' + citation.evidence_id)));
-  }
-  if (canEdit && proposal.evidence_rev === activeCase.evidence_rev && ['ready', 'needs-human'].includes(proposal.state)
+function renderAssistantOpinions(proposals, canEdit) {
+  const byID = new Map(proposals.map(proposal => [proposal.proposal_id, proposal]));
+  const priorIDs = new Set(proposals.map(proposal => proposal.based_on).filter(Boolean));
+  const rows = proposals.filter(proposal => proposal.based_on || !priorIDs.has(proposal.proposal_id)).map(proposal => {
+    const row = document.createElement('section');
+    row.className = 'case-opinion';
+    row.dataset.proposal = proposal.proposal_id;
+    row.tabIndex = -1;
+    row.append(caseText('h4', `${assistantNames[proposal.assistant_role]} · 第 ${proposal.case_round} 轮 · 证据 v${proposal.evidence_rev}`));
+    const base = byID.get(proposal.based_on);
+    const comparison = document.createElement('div');
+    comparison.className = base ? 'case-opinion-pair' : 'case-opinion-single';
+    if (base) comparison.append(assistantCard(base, false, true));
+    comparison.append(assistantCard(proposal, canEdit));
+    row.append(comparison);
+    if (base) {
+      const changes = document.createElement('dl');
+      changes.className = 'case-facts case-opinion-diff';
+      const before = base.suggestion?.citations ?? [];
+      const after = proposal.suggestion?.citations ?? [];
+      const changed = (source, other) => source.filter(citation => !other.some(item => item.evidence_id === citation.evidence_id))
+        .map(citationLabel).join('、') || '无';
+      row.append(caseFacts(changes, [
+        ['结论变化', base.suggestion?.label === proposal.suggestion?.label ? '结论保留' : `${base.suggestion?.label ?? '待判定'} → ${proposal.suggestion?.label ?? '待判定'}`],
+        ['新增引用', changed(after, before)], ['移除引用', changed(before, after)],
+      ]));
+    }
+    return row;
+  });
+  el('case-suggestions').replaceChildren(...(rows.length ? rows : [caseText('p', '暂无可见的角色意见')]));
+}
+
+const citationLabel = citation => (templateEvidenceLabels[citation.kind] || citation.kind) + ' · ' + citation.source;
+
+function assistantCard(proposal, canEdit, prior = false) {
+  const title = proposal.based_on ? (prior ? '上一版人工修订' : '人工修订') : '助手草稿';
+  const card = caseCard(title + ' · ' + (assistantStates[proposal.state] || proposal.state));
+  card.dataset.opinion = proposal.proposal_id;
+  const facts = document.createElement('dl');
+  facts.className = 'case-facts';
+  card.append(caseFacts(facts, [
+    ['结论', proposal.suggestion?.label ?? '待判定'], ['判断依据', proposal.suggestion?.reason], ['修订原因', proposal.suggestion?.note],
+    [proposal.based_on ? '复核人' : '发起人', proposal.actor], ['模型提供方', proposal.usage?.provider], ['模型', proposal.usage?.model],
+    ['记录时间', caseTime(proposal.created_at)], ['意见编号', proposal.proposal_id], ['原意见编号', proposal.based_on],
+  ]));
+  const citations = proposal.suggestion?.citations ?? [];
+  const references = document.createElement('div');
+  references.className = 'case-opinion-citations';
+  references.append(caseText('small', citations.length ? '证据引用' : '无证据引用'));
+  references.append(...citations.map(citation => caseButton(citationLabel(citation),
+    () => showCaseTarget('case-evidence-panel', 'evidence-' + citation.evidence_id))));
+  card.append(references);
+  if (canEdit && proposal.case_round === activeCase.case_round && proposal.evidence_rev === activeCase.evidence_rev
+      && ['ready', 'needs-human'].includes(proposal.state)
       && (adminCase() || assistantGroups[proposal.assistant_role].some(caseMember))) {
     const details = document.createElement('details');
     const form = document.createElement('form');
     const label = caseInput('修订结论', proposal.suggestion?.label ?? 'insufficient');
     const references = caseInput('证据编号，多个编号使用逗号隔开',
-      (proposal.suggestion?.citations ?? []).map((citation) => citation.evidence_id).join(','));
+      citations.map((citation) => citation.evidence_id).join(','));
     const note = caseInput('修订原因');
     note.required = true;
     form.append(label, references, note, caseText('button', '保留修订'));
-    onCaseControl(form, 'submit', () => mutateCase('assistant/revise', { based_on: proposal.proposal_id, label: label.value.trim(),
-      citations: fields(references.value), note: note.value.trim() }));
+    onCaseControl(form, 'submit', async () => {
+      const result = await mutateCase('assistant/revise', { based_on: proposal.proposal_id, label: label.value.trim(),
+        citations: fields(references.value), note: note.value.trim() });
+      el('case-suggestions').querySelector(`[data-proposal="${CSS.escape(result.proposal_id)}"]`)?.focus();
+    });
     details.append(caseText('summary', '修订意见'), form);
     card.append(details);
   }

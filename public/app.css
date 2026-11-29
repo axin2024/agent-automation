@@ -101,6 +101,13 @@ summary { cursor: pointer; color: var(--action); margin: 12px 0; }
 .case-facts { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: 5px 10px; margin: 9px 0; }
 .case-facts dt { color: var(--subtle); }
 .case-facts dd { margin: 0; overflow-wrap: anywhere; }
+.case-opinion { min-width: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.case-opinion h4 { margin: 0 0 8px; }
+.case-opinion-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 10px; }
+.case-opinion-pair .case-item { align-content: start; }
+.case-opinion-citations { display: grid; justify-items: start; gap: 5px; min-width: 0; }
+.case-opinion-citations button { max-width: 100%; overflow-wrap: anywhere; }
+.case-opinion-diff { padding-inline: 9px; }
 #case-template fieldset { min-width: 0; margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
 #case-template fieldset label { margin-bottom: 5px; }
 #template-case-required .inline { align-items: center; }

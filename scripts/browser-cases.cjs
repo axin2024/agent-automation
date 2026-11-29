@@ -180,6 +180,11 @@ async function main() {
     const caseID = (await api('cases')).find(item => item.external_ref === 'browser-returns-1').case_id;
     for (const [index, kind] of ['customer-summary', 'order', 'payment-proof'].entries()) {
       await page.locator('#case-evidence-kind').selectOption(kind);
+      if (kind === 'payment-proof') {
+        const evidenceData = page.locator('#case-evidence-data');
+        const data = JSON.parse(await evidenceData.inputValue());
+        await evidenceData.fill(JSON.stringify({...data, ceiling_minor: 21000}));
+      }
       await page.locator('#case-evidence-verified').check();
       await page.getByRole('button', { name: '登记证据' }).click();
       await waitForText('#case-overview', '证据 ' + (index + 1));
@@ -198,6 +203,16 @@ async function main() {
     assert.equal(await page.locator('[data-owned]').evaluate(item => item === document.activeElement), true);
     await page.getByRole('button', {name: '查看最新可见证据 v2'}).press('Enter');
     assert.match(await page.evaluate(() => document.activeElement.textContent), /order · 证据 2/);
+    const assistantPanel = page.locator('#case-assistant-panel');
+    const showOpinions = async () => {
+      if (!(await assistantPanel.evaluate(panel => panel.open))) await assistantPanel.locator('summary').first().press('Enter');
+    };
+    await showOpinions();
+    await assistantPanel.getByRole('button', {name: '调查摘要', exact: true}).press('Enter');
+    const investigationOpinion = assistantPanel.locator('.case-opinion').filter({hasText: '调查摘要 · 第 1 轮'});
+    await investigationOpinion.getByText('delivered', {exact: true}).waitFor();
+    const investigationProposal = await investigationOpinion.getAttribute('data-proposal');
+    assert.match(await investigationOpinion.textContent(), /openai-compatible-loopback/);
     await task('investigate', 'complete');
     await waitForText('#case-overview', '部门复核');
     await login('operations', caseID);
@@ -207,10 +222,50 @@ async function main() {
     await waitForText('#case-assignments', 'operations · complete');
     await login('finance', caseID);
     assert.equal(await page.locator('#case-evidence .case-item').count(), 3);
+    await showOpinions();
+    await assistantPanel.getByRole('button', {name: '拟办意见', exact: true}).press('Enter');
+    const recommendations = assistantPanel.locator('.case-opinion').filter({hasText: '拟办意见 · 第 1 轮'});
+    await recommendations.getByText('refund', {exact: true}).waitFor();
+    assert.equal(await investigationOpinion.count(), 0);
+    const modelProposal = await recommendations.getAttribute('data-proposal');
+    const [{suggestion: originalSuggestion}] = (await api('cases/' + caseID + '/assistant')).filter(item => item.proposal_id === modelProposal);
+    assert.equal(originalSuggestion.citations.length, 2);
+    await recommendations.getByText('修订意见', {exact: true}).press('Enter');
+    await recommendations.getByLabel('修订结论').fill('insufficient');
+    await recommendations.getByLabel('证据编号，多个编号使用逗号隔开').fill(originalSuggestion.citations[0].evidence_id);
+    await recommendations.getByLabel('修订原因').fill('付款资料待重新核验。');
+    await recommendations.getByRole('button', {name: '保留修订', exact: true}).press('Enter');
+    await recommendations.getByText('refund → insufficient', {exact: true}).waitFor();
+    const humanProposal = await recommendations.getAttribute('data-proposal');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.proposal), humanProposal);
+    const revision = (await api('cases/' + caseID + '/assistant')).find(item => item.proposal_id === humanProposal);
+    assert.equal(revision.based_on, modelProposal);
+    assert.deepEqual(revision.suggestion.citations, originalSuggestion.citations.slice(0, 1));
     await task('review-finance', 'claim');
     await page.getByLabel('财务复核操作', { exact: true }).locator('option[value="complete"]').waitFor({ state: 'attached' });
     await task('review-finance', 'complete');
     await waitForText('#case-overview', '拟办');
+    await login('fixture-admin', caseID);
+    await showOpinions();
+    const opinionPanels = recommendations.locator('.case-opinion-pair > article');
+    const oldCitation = opinionPanels.first().getByRole('button', {name: /付款凭据/});
+    const opinionWidths = [];
+    for (const width of [1260, 390]) {
+      await page.setViewportSize({width, height: 900});
+      await investigationOpinion.getByText('delivered', {exact: true}).waitFor();
+      await recommendations.getByText('refund → insufficient', {exact: true}).waitFor();
+      assert.equal(await opinionPanels.count(), 2);
+      assert.equal(await opinionPanels.first().getByText('助手草稿 · 已被人工修订', {exact: true}).count(), 1);
+      assert.equal(await opinionPanels.last().getByRole('button', {name: /付款凭据/}).count(), 0);
+      const [originalRect, revisedRect] = await opinionPanels.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+      assert.equal(originalRect.top === revisedRect.top, width > 800);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await oldCitation.press('Enter');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'evidence-' + originalSuggestion.citations[1].evidence_id);
+      await recommendations.screenshot({path: join(dirname(output), `case-opinion-diff-${width}.png`)});
+      opinionWidths.push(width);
+    }
+    await page.setViewportSize({width: 1260, height: 900});
     await login('decision-owner', caseID);
     await task('decision', 'claim');
     await page.locator('#case-payee').fill('demo-original');
@@ -307,7 +362,9 @@ async function main() {
       receipt_id: decision.receipt_id, amount_minor: decision.outcome.amount_minor, signatures: decision.votes.length,
       final_state: snapshot.case.state, timeline_events: snapshot.timeline.length, export_verified: true,
       stale_signoff_http: stale.status(), old_decision_id: original.decision_id, old_parameter_hash: original.args_hash, applied_parameter_hash: replacement.args_hash,
-      mobile_widths: [390, 320], reopened_from_case_link: true, overnight }, null, 2) + '\n');
+      mobile_widths: [390, 320], reopened_from_case_link: true, overnight,
+      opinion_comparison: {widths: opinionWidths, investigation_proposal: investigationProposal, model_proposal: modelProposal,
+        human_proposal: humanProposal, original_citations: originalSuggestion.citations, revised_citations: revision.suggestion.citations} }, null, 2) + '\n');
   } finally {
     await browser.close();
   }
