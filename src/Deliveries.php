@@ -133,7 +133,15 @@ final class Deliveries
         $scope->require('operator', 'author', 'approver');
         $this->runs->row($scope, $run);
         return $this->db->all('SELECT operation,node,approval_revision,state,attempts,response_id FROM deliveries
-            WHERE tenant=? AND environment=? AND run=? ORDER BY updated_at DESC LIMIT 100', [...$scope->keys(), $run]);
+            WHERE tenant=? AND environment=? AND run=? ORDER BY updated_at DESC,operation DESC LIMIT 100', [...$scope->keys(), $run]);
+    }
+
+    public function latestReceipt(Scope $scope, string $run): ?array
+    {
+        $scope->require('operator', 'author', 'approver');
+        return $this->db->one("SELECT response_id AS receipt,node,updated_at AS confirmed_at FROM deliveries
+            WHERE tenant=? AND environment=? AND run=? AND state='sent' AND response_id IS NOT NULL
+            ORDER BY updated_at DESC,operation DESC LIMIT 1", [...$scope->keys(), $run]);
     }
 
     public function inbox(Scope $scope): array

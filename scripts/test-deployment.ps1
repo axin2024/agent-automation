@@ -15,6 +15,7 @@ $client = @('--no-defaults', '--protocol=TCP', '--host=127.0.0.1', "--port=$Port
 $web = $null
 $worker = $null
 $oldToken = $env:AUTOMATION_SMOKE_TOKEN
+$oldRecovery = $env:AUTOMATION_TEST_RECOVERY_FIXTURE
 $oldDsn = $env:AUTOMATION_MYSQL_DSN
 $oldPwd = $env:MYSQL_PWD
 try {
@@ -87,6 +88,14 @@ try {
     }
     Stop-Process -InputObject $worker
     $worker = $null
+    if ($env:AUTOMATION_TEST_RECOVERY_BROWSER_REPORT) {
+        $env:AUTOMATION_TEST_RECOVERY_FIXTURE = & $Php @Extensions tests/run-recovery-fixture.php
+        if ($LASTEXITCODE -ne 0) { throw 'Run recovery fixture failed.' }
+        node scripts/browser-run-recovery.cjs $baseUrl $env:AUTOMATION_TEST_RECOVERY_BROWSER_REPORT
+        if ($LASTEXITCODE -ne 0) { throw 'Browser run recovery failed.' }
+        & $Php @Extensions bin/automation.php work 20
+        if ($LASTEXITCODE -ne 0) { throw 'Completing the recovered run failed.' }
+    }
     Stop-Process -InputObject $web
     $web = $null
 
@@ -106,6 +115,12 @@ try {
     $result = $evidence | ConvertFrom-Json
     & $Php @Extensions tests/restore.php $result.run $result.receipt
     if ($LASTEXITCODE -ne 0) { throw 'Restored data failed verification.' }
+    if ($env:AUTOMATION_TEST_RECOVERY_BROWSER_REPORT) {
+        $recoveryRestore = & $Php @Extensions tests/run-recovery-fixture.php verify
+        if ($LASTEXITCODE -ne 0) { throw 'Restored run recovery evidence failed verification.' }
+        $recoveryRestore | Set-Content -LiteralPath ([IO.Path]::ChangeExtension($env:AUTOMATION_TEST_RECOVERY_BROWSER_REPORT, 'restore.json')) -Encoding utf8
+        Write-Output $recoveryRestore
+    }
     if ($env:AUTOMATION_TEST_CASE_BROWSER_REPORT) {
         $caseResult = Get-Content -LiteralPath $env:AUTOMATION_TEST_CASE_BROWSER_REPORT -Raw | ConvertFrom-Json
         & $Php @Extensions tests/caserestore.php $caseResult.case_id $caseResult.decision_id $caseResult.receipt_id `
@@ -116,6 +131,7 @@ try {
 } finally {
     foreach ($child in @($worker, $web)) { if ($child -and !$child.HasExited) { Stop-Process -InputObject $child } }
     $env:AUTOMATION_SMOKE_TOKEN = $oldToken
+    $env:AUTOMATION_TEST_RECOVERY_FIXTURE = $oldRecovery
     $env:AUTOMATION_MYSQL_DSN = $oldDsn
     $env:MYSQL_PWD = $oldPwd
 }

@@ -67,7 +67,7 @@ final class Engine
     private function claim(): ?array
     {
         return $this->db->transaction(function (): ?array {
-            $row = $this->db->one("SELECT tenant,environment,id FROM runs
+            $row = $this->db->one("SELECT tenant,environment,id,state,`cursor`,attempt FROM runs
                 WHERE (state='queued' AND ready_at<=UTC_TIMESTAMP(6))
                    OR (state='running' AND lease_until<=UTC_TIMESTAMP(6))
                 ORDER BY ready_at,id LIMIT 1 FOR UPDATE SKIP LOCKED");
@@ -78,6 +78,10 @@ final class Engine
             $this->db->exec("UPDATE runs SET state='running',attempt=attempt+1,
                 runner=?,lease_until=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 45 SECOND)
                 WHERE tenant=? AND environment=? AND id=?", [$row['runner'], $row['tenant'], $row['environment'], $row['id']]);
+            if ($row['state'] === 'running') {
+                $scope = new Scope($row['tenant'], $row['environment'], 'workflow-worker', 'worker');
+                $this->runs->markRetry($scope, $row, 'worker-lease');
+            }
             return $row;
         });
     }

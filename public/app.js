@@ -323,10 +323,20 @@ async function openRun(id) {
   const run = await request('runs/' + id);
   selectedRun = run;
   selectedApproval = run.approvals.find((item) => item.node === run.cursor && ['pending', 'invalid'].includes(item.state));
-  selectedDelivery = run.deliveries.find((item) => item.state !== 'rejected') || run.deliveries[0];
+  const awaitingReceipt = run.state === 'waiting-receipt'
+    ? run.deliveries.find((item) => item.node === run.cursor && ['pending', 'dispatching', 'unknown'].includes(item.state))
+    : undefined;
+  selectedDelivery = awaitingReceipt || run.deliveries.find((item) => item.state !== 'rejected') || run.deliveries[0];
   display('selected-run', run.id + ' · ' + run.state + ' · ' + (run.result || run.cursor) +
     (run.state === 'queued' ? ' · 最早执行 ' + run.ready_at + ' UTC' : ''));
   display('run-trigger', triggerSummary(run));
+  const retry = run.retry_start;
+  const reason = { 'order-correction': '纠正订单后', 'draft-regeneration': '重新拟稿', 'worker-lease': '工作进程租约过期后' };
+  display('run-retry-start', retry ? `${retry.node} · ${reason[retry.reason] || '继续执行'} · ${retry.happened_at} UTC` : '未记录');
+  const receipt = run.latest_receipt;
+  display('run-latest-receipt', receipt ? `${receipt.receipt} · ${receipt.node} · ${receipt.confirmed_at} UTC` : '暂无已确认回执');
+  el('run-receipt-pending').hidden = !awaitingReceipt;
+  if (awaitingReceipt) display('run-receipt-pending', `当前外发 ${awaitingReceipt.node} · 等待确认`);
   el('selected-panel').hidden = false;
   el('correction').hidden = run.state !== 'waiting-input' || !can('operator');
   el('review').hidden = run.state !== 'waiting-review' || !selectedApproval;
@@ -721,8 +731,10 @@ action('regenerate', 'click', () => review('revise', { changes: { regenerate: tr
 action('approve', 'click', () => review('approve', {}));
 action('reject', 'click', () => review('reject', {}));
 action('reconcile', 'click', async () => {
-  await request('deliveries/' + selectedDelivery.operation + '/reconcile', {});
-  await openRun(selectedRun.id);
+  const id = selectedRun.id;
+  const operation = selectedDelivery.operation;
+  await request('deliveries/' + operation + '/reconcile', {});
+  if (selectedRun?.id === id) await openRun(id);
 });
 action('inbox', 'click', async () => { write('inbox-items', await request('inbox')); el('inbox-items').hidden = false; });
 action('stats', 'click', async () => { write('metrics', await request('statistics')); el('metrics').hidden = false; });

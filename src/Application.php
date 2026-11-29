@@ -130,7 +130,7 @@ final class Application
             throw Problem::invalid('Unknown evaluation label.');
         }
         $this->runs->row($scope, $run);
-        if ($this->db->one('SELECT id FROM node_history WHERE tenant=? AND environment=? AND run=? AND node=? LIMIT 1',
+        if ($this->db->one("SELECT id FROM node_history WHERE tenant=? AND environment=? AND run=? AND node=? AND outcome<>'retry-start' LIMIT 1",
             [...$scope->keys(), $run, $node]) === null) {
             throw Problem::missing();
         }

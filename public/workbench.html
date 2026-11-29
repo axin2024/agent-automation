@@ -118,6 +118,11 @@
           <p id="selected-run" class="muted">选择一条运行记录。</p>
           <section id="selected-panel" hidden>
             <p id="run-trigger" class="muted"></p>
+            <dl class="run-recovery" aria-label="运行恢复">
+              <div><dt>重试起点</dt><dd id="run-retry-start"></dd></div>
+              <div><dt>最近回执</dt><dd id="run-latest-receipt"></dd></div>
+            </dl>
+            <p id="run-receipt-pending" class="muted" hidden></p>
             <div id="timeline"></div>
             <form id="correction" class="inline" hidden><input id="order-no" required placeholder="ORD-4001" aria-label="纠正后的订单号"><button>继续查单</button></form>
             <section id="review" hidden>

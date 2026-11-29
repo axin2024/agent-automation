@@ -75,12 +75,19 @@ final class Runs
     {
         $scope->require('operator', 'author', 'approver');
         $row = $this->row($scope, $run);
-        $history = $this->db->all('SELECT id,node,attempt,outcome,detail,happened_at FROM node_history
-            WHERE tenant=? AND environment=? AND run=? ORDER BY id LIMIT 250', [...$scope->keys(), $run]);
+        $history = $this->db->all("SELECT id,node,attempt,outcome,detail,happened_at FROM node_history
+            WHERE tenant=? AND environment=? AND run=? AND outcome<>'retry-start' ORDER BY id LIMIT 250", [...$scope->keys(), $run]);
+        $retry = $this->db->one("SELECT node,happened_at,JSON_UNQUOTE(JSON_EXTRACT(detail,'$.reason')) AS reason
+            FROM node_history WHERE tenant=? AND environment=? AND run=? AND outcome='retry-start' ORDER BY id DESC LIMIT 1",
+            [...$scope->keys(), $run]);
         $ticket = $this->db->one('SELECT ticket,category,original_order,corrected_order FROM tickets
             WHERE tenant=? AND environment=? AND run=?', [...$scope->keys(), $run]);
+        $trigger = $this->db->one('SELECT source,event_id FROM event_keys WHERE tenant=? AND environment=? AND run=?',
+            [...$scope->keys(), $run]);
         $event = Values::decode($row['event']);
         return $this->summary($row) + ['event' => $event, 'body_retained' => array_key_exists('body', $event), 'ticket' => $ticket,
+            'source' => $trigger['source'] ?? null, 'event_id' => $trigger['event_id'] ?? $event['message'] ?? null,
+            'retry_start' => $retry,
             'outputs' => Values::decode($row['outputs']), 'history' => array_map(static function (array $event): array {
                 $event['detail'] = Values::decode($event['detail']);
                 return $event;
@@ -97,19 +104,19 @@ final class Runs
             if (!in_array($state, ['queued', 'running', 'waiting-input', 'waiting-review', 'waiting-receipt', 'completed', 'failed', 'cancelled'], true)) {
                 throw Problem::invalid('Unknown run state.');
             }
-            $criteria[] = 'state=?';
+            $criteria[] = 'r.state=?';
             $args[] = $state;
         }
         if ($flow !== '') {
-            $criteria[] = 'flow=?';
+            $criteria[] = 'r.flow=?';
             $args[] = Values::identifier($flow, 'workflow');
         }
         if ($from !== '') {
-            $criteria[] = 'created_at>=?';
+            $criteria[] = 'r.created_at>=?';
             $args[] = Values::utcSecond($from, 'start time');
         }
         if ($until !== '') {
-            $criteria[] = 'created_at<?';
+            $criteria[] = 'r.created_at<?';
             $args[] = Values::utcSecond($until, 'end time');
         }
         if ($from !== '' && $until !== '' && $from >= $until) {
@@ -120,14 +127,22 @@ final class Runs
                 throw Problem::invalid('Invalid page cursor.');
             }
             $cursor = $this->row($scope, $before);
-            $criteria[] = '(created_at<? OR (created_at=? AND id<?))';
+            $criteria[] = '(r.created_at<? OR (r.created_at=? AND r.id<?))';
             array_push($args, $cursor['created_at'], $cursor['created_at'], $before);
         }
         $filter = $criteria === [] ? '' : ' AND ' . implode(' AND ', $criteria);
-        $items = $this->db->all('SELECT id,flow,graph_revision,state,`cursor`,revision,attempt,result,ready_at,created_at,updated_at FROM runs
-            WHERE tenant=? AND environment=?' . $filter . ' ORDER BY created_at DESC,id DESC LIMIT 101', $args);
+        $items = $this->db->all("SELECT r.id,r.flow,r.graph_revision,r.state,r.`cursor`,r.revision,r.attempt,r.result,
+            r.ready_at,r.created_at,r.updated_at,e.source,e.event_id,
+            CASE WHEN e.event_id IS NULL THEN JSON_UNQUOTE(JSON_EXTRACT(r.event,'$.message')) END AS legacy_event_id
+            FROM runs r LEFT JOIN event_keys e ON e.tenant=r.tenant AND e.environment=r.environment AND e.run=r.id
+            WHERE r.tenant=? AND r.environment=?" . $filter . ' ORDER BY r.created_at DESC,r.id DESC LIMIT 101', $args);
         $next = count($items) > 100 ? $items[99]['id'] : null;
-        return ['runs' => array_slice($items, 0, 100), 'next' => $next];
+        $runs = array_map(static function (array $item): array {
+            $item['event_id'] ??= $item['legacy_event_id'];
+            unset($item['legacy_event_id']);
+            return $item;
+        }, array_slice($items, 0, 100));
+        return ['runs' => $runs, 'next' => $next];
     }
 
     public function correct(Scope $scope, string $run, int $expected, string $number): array
@@ -152,6 +167,7 @@ final class Runs
                 WHERE tenant=? AND environment=? AND id=?", [$number, ...$scope->keys(), $run]);
             $this->db->exec('UPDATE tickets SET corrected_order=? WHERE tenant=? AND environment=? AND run=?',
                 [$number, ...$scope->keys(), $run]);
+            $this->markRetry($scope, $row, 'order-correction');
             $this->db->audit($scope, 'order-corrected', $run, ['node' => $row['cursor'], 'order_no' => $number]);
             return $this->summary($this->row($scope, $run));
         });
@@ -181,6 +197,11 @@ final class Runs
     {
         return array_intersect_key($row, array_flip(['id', 'flow', 'graph_revision', 'state', 'cursor', 'revision',
             'attempt', 'result', 'ready_at', 'created_at', 'updated_at']));
+    }
+
+    public function markRetry(Scope $scope, array $row, string $reason): void
+    {
+        $this->nodeEvent($scope, $row, 'retry-start', ['reason' => $reason]);
     }
 
     public function nodeEvent(Scope $scope, array $row, string $outcome, array $detail): void

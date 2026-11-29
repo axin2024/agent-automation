@@ -226,6 +226,7 @@ final class Approvals
                 unset($outputs[$draftNode], $outputs[$node]);
                 $this->db->exec("UPDATE runs SET state='queued',`cursor`=?,outputs=?,revision=revision+1,ready_at=UTC_TIMESTAMP(6)
                     WHERE tenant=? AND environment=? AND id=?", [$draftNode, Values::json($outputs), ...$scope->keys(), $id]);
+                $this->runs->markRetry($scope, array_replace($run, ['cursor' => $draftNode]), 'draft-regeneration');
                 $this->db->audit($scope, 'draft-regenerating', $id, ['order_version' => $order['version']]);
                 return ['state' => 'queued', 'order_version' => $order['version']];
             }

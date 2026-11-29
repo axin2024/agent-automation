@@ -66,6 +66,10 @@ summary { cursor: pointer; color: var(--action); margin: 12px 0; }
 .run-link { text-align: left; color: inherit; background: var(--surface); border-color: var(--line); overflow-wrap: anywhere; white-space: normal; }
 .run-link span { font-size: .83rem; color: var(--subtle); display: block; }
 #selected-run, #run-trigger { overflow-wrap: anywhere; }
+.run-recovery { display: grid; gap: 7px; margin: 10px 0; }
+.run-recovery div { padding: 6px 8px; background: var(--surface); border-radius: 5px; overflow-wrap: anywhere; }
+.run-recovery dt { font-weight: 650; }
+.run-recovery dd { margin: 0; color: var(--subtle); }
 #timeline { display: grid; gap: 5px; margin: 10px 0; }
 #timeline p { padding: 6px 8px; background: var(--surface); border-radius: 5px; overflow-wrap: anywhere; }
 #review, #dispatch, #correction { margin-top: 14px; }

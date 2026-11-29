@@ -151,6 +151,7 @@ try {
         if ($section === '' && $method === 'GET') {
             respond($app->runs->detail($scope, $run) + [
                 'approvals' => $app->approvals->view($scope, $run), 'deliveries' => $app->deliveries->forRun($scope, $run),
+                'latest_receipt' => $app->deliveries->latestReceipt($scope, $run),
                 'evaluations' => $app->evaluations($scope, $run),
             ]);
         }
