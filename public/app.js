@@ -286,6 +286,10 @@ async function save(activate) {
   msg('已保存修订 ' + result.revision + ' · ' + result.digest.slice(0, 16));
 }
 
+function triggerSummary(run) {
+  return [run.created_at + ' UTC', '来源 ' + (run.source || '未记录'), '关联键 ' + (run.event_id || '未记录')].join(' · ');
+}
+
 async function runs(reset) {
   if (reset) {
     runQuery++;
@@ -307,7 +311,9 @@ async function runs(reset) {
     entry.textContent = run.flow + ' · ' + run.state;
     const ref = document.createElement('span');
     ref.textContent = run.id + ' · v' + run.graph_revision;
-    entry.append(ref);
+    const trigger = document.createElement('span');
+    trigger.textContent = triggerSummary(run);
+    entry.append(ref, trigger);
     entry.addEventListener('click', () => openRun(run.id).catch((error) => msg(error.message, true)));
     el('run-list').append(entry);
   }
@@ -320,6 +326,7 @@ async function openRun(id) {
   selectedDelivery = run.deliveries.find((item) => item.state !== 'rejected') || run.deliveries[0];
   display('selected-run', run.id + ' · ' + run.state + ' · ' + (run.result || run.cursor) +
     (run.state === 'queued' ? ' · 最早执行 ' + run.ready_at + ' UTC' : ''));
+  display('run-trigger', triggerSummary(run));
   el('selected-panel').hidden = false;
   el('correction').hidden = run.state !== 'waiting-input' || !can('operator');
   el('review').hidden = run.state !== 'waiting-review' || !selectedApproval;

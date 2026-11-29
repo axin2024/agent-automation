@@ -56,6 +56,10 @@ try {
             $env:AUTOMATION_CONNECTOR_READER_TOKEN = $oldReaderToken
         }
     }
+    if ($env:AUTOMATION_TEST_RUN_BROWSER_REPORT) {
+        node scripts/browser-runs.cjs $baseUrl $env:AUTOMATION_TEST_RUN_BROWSER_REPORT
+        if ($LASTEXITCODE -ne 0) { throw 'Browser run scenario failed.' }
+    }
     if ($env:AUTOMATION_TEST_BROWSER_REPORT) {
         node scripts/browser-template.cjs $baseUrl $env:AUTOMATION_TEST_BROWSER_REPORT
         if ($LASTEXITCODE -ne 0) { throw 'Browser workbench scenarios failed.' }
