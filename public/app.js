@@ -12,6 +12,7 @@ let scope;
 let graph = { nodes: {} };
 let contracts = {};
 let selectedNode = '';
+let graphDiagnostic;
 let selectedRun;
 let selectedApproval;
 let selectedDelivery;
@@ -52,6 +53,7 @@ async function request(path, data, idempotencyKey) {
   if (!response.ok) {
     const error = new Error(result.message || '工作区请求失败');
     error.status = response.status;
+    error.diagnostic = result.diagnostic;
     throw error;
   }
   return result;
@@ -67,6 +69,7 @@ function action(id, method, callback) {
       await callback();
     } catch (error) {
       msg(error.message, true);
+      if (['validate', 'save', 'publish'].includes(id)) showGraphDiagnostic(error);
     } finally {
       if (control && method !== 'change') control.disabled = false;
     }
@@ -170,6 +173,7 @@ function assignGraph(value) {
   }
   graph = { nodes: value.nodes };
   selectedNode = '';
+  showGraphDiagnostic();
   el('node-form').hidden = true;
   renderGraph();
 }
@@ -177,6 +181,8 @@ function assignGraph(value) {
 function renderGraph() {
   el('definition').value = JSON.stringify(graph, null, 2);
   el('graph').replaceChildren();
+  const list = el('node-list');
+  list.replaceChildren();
   const depths = new Map();
   if (Object.hasOwn(graph.nodes, 'start')) {
     depths.set('start', 0);
@@ -218,6 +224,20 @@ function renderGraph() {
       }
       button.addEventListener('click', () => editNode(id));
       lane.append(button);
+      const row = document.createElement('li');
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'secondary';
+      edit.textContent = id + ' · ' + node.kind;
+      edit.setAttribute('aria-pressed', String(selectedNode === id));
+      edit.addEventListener('click', () => {
+        editNode(id);
+        el('node-id').focus();
+      });
+      row.append(edit);
+      const branches = Object.entries(node.edges || {}).map(([port, dest]) => port + ' → ' + (dest || '待连接'));
+      if (branches.length) row.append(document.createTextNode(branches.join(' · ')));
+      list.append(row);
     }
     el('graph').append(lane);
   }
@@ -226,7 +246,18 @@ function renderGraph() {
     empty.className = 'muted';
     empty.textContent = '载入样例或打开已保存流程。';
     el('graph').append(empty);
+    const none = document.createElement('li');
+    none.textContent = '暂无节点';
+    list.append(none);
   }
+}
+
+function showGraphDiagnostic(error) {
+  const diagnostic = error?.diagnostic;
+  graphDiagnostic = diagnostic?.node && Object.hasOwn(graph.nodes, diagnostic.node) ? diagnostic : null;
+  el('graph-diagnostic').hidden = !graphDiagnostic;
+  display('graph-error', graphDiagnostic ? error.message : '');
+  display('graph-error-node', graphDiagnostic ? '定位 ' + graphDiagnostic.node + (graphDiagnostic.port ? ' · ' + graphDiagnostic.port : '') : '');
 }
 
 function editNode(id = '') {
@@ -278,12 +309,68 @@ async function sample() {
 }
 
 async function save(activate) {
+  showGraphDiagnostic();
   const result = await request('flows/' + encodeURIComponent(read('flow')), {
     definition: graph, bindings: jsonFrom('bindings'), expected: Number(read('active')), activate,
   });
   el('active').value = result.active ?? 0;
   el('revision').value = result.revision;
+  if (!read('compare-base')) el('compare-base').value = result.active ?? '';
+  clearFlowComparison();
   msg('已保存修订 ' + result.revision + ' · ' + result.digest.slice(0, 16));
+}
+
+function clearFlowComparison() {
+  el('flow-changes').hidden = true;
+  display('flow-compare-scope', '');
+  el('flow-change-items').replaceChildren();
+}
+
+function flowChanges(prefix, before, after, base, revision) {
+  const items = [];
+  for (const name of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    const prior = before[name];
+    const next = after[name];
+    if (JSON.stringify(prior) === JSON.stringify(next)) continue;
+    const difference = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = prefix + ' ' + name + ' · ' + (prior === undefined ? '新增' : next === undefined ? '移除' : '变更');
+    const sides = document.createElement('div');
+    sides.className = 'flow-diff-sides';
+    for (const [version, value] of [[base, prior], [revision, next]]) {
+      const side = document.createElement('div');
+      const heading = document.createElement('h3');
+      heading.textContent = '修订 ' + version;
+      const content = document.createElement('pre');
+      content.textContent = value === undefined ? '此修订没有此项' : JSON.stringify(value, null, 2);
+      side.append(heading, content);
+      sides.append(side);
+    }
+    difference.append(summary, sides);
+    items.push(difference);
+  }
+  return items;
+}
+
+async function compareFlow() {
+  clearFlowComparison();
+  const inputs = ['flow', 'compare-base', 'revision'];
+  const [name, baseText, revisionText] = inputs.map(read);
+  const base = Number(baseText);
+  const revision = Number(revisionText);
+  if (!nodeID.test(name) || [base, revision].some(value => !Number.isInteger(value) || value < 1 || value > 2147483647)) {
+    throw new Error('请填写流程名和两份已保存的修订号。');
+  }
+  const path = 'flows/' + encodeURIComponent(name) + '/versions/';
+  const [prior, next] = await Promise.all([request(path + base), request(path + revision)]);
+  if (inputs.some((input, index) => read(input) !== [name, baseText, revisionText][index])) return;
+  const differences = [...flowChanges('节点', prior.graph.nodes, next.graph.nodes, base, revision),
+    ...flowChanges('连接映射', prior.bindings, next.bindings, base, revision)];
+  el('flow-change-items').replaceChildren(...differences);
+  if (!differences.length) display('flow-change-items', '两个修订的节点和连接映射相同。');
+  display('flow-compare-scope', scope.tenant + ' / ' + scope.environment + ' · ' + name + ' · 修订 ' + base + ' → ' + revision);
+  el('flow-changes').hidden = false;
+  el('flow-changes').focus();
 }
 
 function triggerSummary(run) {
@@ -516,6 +603,9 @@ action('login', 'submit', async () => {
   el('timeline').replaceChildren();
   display('selected-run', '选择一条运行记录。');
   assignGraph({ nodes: {} });
+  clearFlowComparison();
+  display('flow-publish-scope', '');
+  el('compare-base').value = '';
   el('active').value = 0;
   el('revision').value = 1;
   el('bindings').value = '{}';
@@ -524,6 +614,7 @@ action('login', 'submit', async () => {
   [scope, contracts] = await Promise.all([request('workspace'), request('contracts')]);
   display('environment', scope.tenant + ' / ' + scope.environment);
   display('who', scope.actor + ' · ' + scope.role);
+  display('flow-publish-scope', '发布范围 · 租户 ' + scope.tenant + ' · 环境 ' + scope.environment);
   el('node-kind').replaceChildren(...Object.keys(contracts).map((type) => new Option(type, type)));
   for (const id of ['validate', 'add-node', 'save', 'publish', 'activate', 'template', 'template-import']) el(id).hidden = !can('author');
   el('connection-directory').hidden = !can('author', 'operator', 'approver');
@@ -558,10 +649,19 @@ action('open-flow', 'click', async () => {
     request('flows'),
   ]);
   el('active').value = records.find((item) => item.flow === name)?.active ?? 0;
+  el('compare-base').value = Number(read('active')) || '';
+  clearFlowComparison();
   assignGraph({ nodes: version.graph.nodes });
   el('bindings').value = JSON.stringify(version.bindings, null, 2);
 });
 action('add-node', 'click', () => editNode());
+action('graph-error-node', 'click', () => {
+  const { node, group, port } = graphDiagnostic;
+  editNode(node);
+  const input = [...el('node-ports').querySelectorAll('input')].find(field => field.dataset.group === group
+    && (!port || field.dataset.port === port));
+  (input || el(group === 'options' ? 'node-options' : group === 'kind' ? 'node-kind' : 'node-id')).focus();
+});
 action('node-kind', 'change', () => renderPorts({ kind: read('node-kind') }));
 action('node-form', 'submit', () => {
   const id = read('node-id');
@@ -573,22 +673,27 @@ action('node-form', 'submit', () => {
     if (input.dataset.group === 'edge') node.edges[input.dataset.port] = input.value.trim();
   }
   graph.nodes[id] = node;
+  showGraphDiagnostic();
   editNode(id);
 });
 action('remove-node', 'click', () => {
   if (!selectedNode || selectedNode === 'start') return;
   delete graph.nodes[selectedNode];
+  showGraphDiagnostic();
   selectedNode = '';
   el('node-form').hidden = true;
   renderGraph();
 });
 action('apply-json', 'click', () => assignGraph(jsonFrom('definition')));
 action('validate', 'click', async () => {
+  showGraphDiagnostic();
   const result = await request('graph/validate', { definition: graph });
   msg('节点契约通过 · ' + Object.keys(result.connections).join('、'));
 });
 action('save', 'click', () => save(false));
 action('publish', 'click', () => save(true));
+action('compare-flow', 'click', compareFlow);
+for (const id of ['flow', 'compare-base', 'revision']) el(id).addEventListener('input', clearFlowComparison);
 action('activate', 'click', async () => {
   const result = await request('flows/' + encodeURIComponent(read('flow')) + '/activate',
     { expected: Number(read('active')), revision: Number(read('revision')) });

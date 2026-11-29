@@ -37,29 +37,41 @@ final class Graph
             throw Problem::invalid('A graph must contain 2–64 named nodes.');
         }
         foreach ($nodes as $id => $node) {
-            Values::identifier($id, 'node id');
-            if (!is_array($node) || array_diff(array_keys($node), ['kind', 'inputs', 'edges', 'binding', 'options'])) {
-                throw Problem::invalid("Invalid node definition for $id.");
-            }
-            $type = $node['kind'] ?? null;
-            if (!is_string($type) || !array_key_exists($type, self::CONTRACTS) || ($id === 'start') !== ($type === 'start')) {
-                throw Problem::invalid("Unknown or misplaced node type for $id.");
-            }
-            $spec = self::CONTRACTS[$type];
-            $node['inputs'] = self::exactMap($node['inputs'] ?? [], $spec['in'], "$id inputs");
-            $node['edges'] = self::exactMap($node['edges'] ?? [], array_fill_keys($spec['branches'], true), "$id edges");
-            foreach ($node['edges'] as $next) {
-                if (!is_string($next) || !isset($nodes[$next]) || $next === 'start') {
-                    throw Problem::invalid("Node $id points to an unknown or invalid next node.");
+            try {
+                Values::identifier($id, 'node id');
+                if (!is_array($node) || array_diff(array_keys($node), ['kind', 'inputs', 'edges', 'binding', 'options'])) {
+                    throw Problem::invalid("Invalid node definition for $id.");
                 }
+                $type = $node['kind'] ?? null;
+                if (!is_string($type) || !array_key_exists($type, self::CONTRACTS) || ($id === 'start') !== ($type === 'start')) {
+                    throw Problem::invalid("Unknown or misplaced node type for $id.")->atNode($id, 'kind');
+                }
+                $spec = self::CONTRACTS[$type];
+                $node['inputs'] = self::exactMap($node['inputs'] ?? [], $spec['in'], $id, 'in', 'inputs');
+                $node['edges'] = self::exactMap($node['edges'] ?? [], array_fill_keys($spec['branches'], true), $id, 'edge', 'edges');
+                foreach ($node['edges'] as $port => $next) {
+                    if (!is_string($next) || !isset($nodes[$next]) || $next === 'start') {
+                        throw Problem::invalid("Node $id points to an unknown or invalid next node.")->atNode($id, 'edge', $port);
+                    }
+                }
+                if (isset($spec['binding'])) {
+                    try {
+                        $node['binding'] = Values::identifier($node['binding'] ?? null, "$id connection alias");
+                    } catch (Problem $error) {
+                        throw $error->atNode($id, 'binding', 'binding');
+                    }
+                } elseif (array_key_exists('binding', $node)) {
+                    throw Problem::invalid("Node $id does not accept a connection.");
+                }
+                try {
+                    $node['options'] = self::options($id, $type, $node['options'] ?? []);
+                } catch (Problem $error) {
+                    throw $error->atNode($id, 'options');
+                }
+                $nodes[$id] = $node;
+            } catch (Problem $error) {
+                throw $error->atNode((string) $id);
             }
-            if (isset($spec['binding'])) {
-                $node['binding'] = Values::identifier($node['binding'] ?? null, "$id connection alias");
-            } elseif (array_key_exists('binding', $node)) {
-                throw Problem::invalid("Node $id does not accept a connection.");
-            }
-            $node['options'] = self::options($id, $type, $node['options'] ?? []);
-            $nodes[$id] = $node;
         }
         if (!isset($nodes['start'])) {
             throw Problem::invalid('A start node is required.');
@@ -87,14 +99,18 @@ final class Graph
             }
             $available[$id] = count($sets) === 1 ? $sets[0] : array_values(array_intersect(...$sets));
             foreach ($nodes[$id]['inputs'] as $name => $reference) {
-                self::validateReference($nodes, $available[$id], $id, $name, $reference);
+                try {
+                    self::validateReference($nodes, $available[$id], $id, $name, $reference);
+                } catch (Problem $error) {
+                    throw $error->atNode($id, 'in', $name);
+                }
             }
             if ($nodes[$id]['kind'] === 'draft') {
                 $inputs = $nodes[$id]['inputs'];
                 $orderNodes = array_map(static fn (string $port): string => explode('.', $inputs[$port], 2)[0],
                     ['order_no', 'state', 'version']);
                 if (count(array_unique($orderNodes)) !== 1) {
-                    throw Problem::invalid('A draft must use one completed order lookup as its business evidence.');
+                    throw Problem::invalid('A draft must use one completed order lookup as its business evidence.')->atNode($id);
                 }
             }
         }
@@ -104,14 +120,14 @@ final class Graph
     public static function bindingKinds(array $graph): array
     {
         $bindings = [];
-        foreach ($graph['nodes'] as $node) {
+        foreach ($graph['nodes'] as $id => $node) {
             if (!isset($node['binding'])) {
                 continue;
             }
             $kind = self::CONTRACTS[$node['kind']]['binding'];
             $alias = $node['binding'];
             if (isset($bindings[$alias]) && $bindings[$alias] !== $kind) {
-                throw Problem::invalid("Connection alias $alias is used for incompatible capabilities.");
+                throw Problem::invalid("Connection alias $alias is used for incompatible capabilities.")->atNode($id, 'binding', 'binding');
             }
             $bindings[$alias] = $kind;
         }
@@ -149,10 +165,11 @@ final class Graph
         };
     }
 
-    private static function exactMap(mixed $provided, array $required, string $label): array
+    private static function exactMap(mixed $provided, array $required, string $id, string $group, string $label): array
     {
         if (!is_array($provided) || array_diff_key($provided, $required) || array_diff_key($required, $provided)) {
-            throw Problem::invalid("Incorrect ports on $label.");
+            $missing = is_array($provided) ? array_key_first(array_diff_key($required, $provided)) : null;
+            throw Problem::invalid("Incorrect ports on $id $label.")->atNode($id, $group, $missing);
         }
         ksort($provided, SORT_STRING);
         return $provided;
@@ -165,7 +182,7 @@ final class Graph
         $order = [];
         $visit = function (string $id) use (&$visit, &$queued, &$done, &$order, $nodes): void {
             if (isset($queued[$id])) {
-                throw Problem::invalid("Cycle through $id.");
+                throw Problem::invalid("Cycle through $id.")->atNode($id);
             }
             if (isset($done[$id])) {
                 return;
@@ -180,7 +197,8 @@ final class Graph
         };
         $visit('start');
         if (count($done) !== count($nodes)) {
-            throw Problem::invalid('Unreachable nodes: ' . implode(', ', array_keys(array_diff_key($nodes, $done))));
+            $unreachable = array_keys(array_diff_key($nodes, $done));
+            throw Problem::invalid('Unreachable nodes: ' . implode(', ', $unreachable))->atNode($unreachable[0]);
         }
         return array_reverse($order);
     }

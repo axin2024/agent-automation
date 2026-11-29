@@ -42,10 +42,19 @@
           <button id="publish">发布</button>
           <button id="activate" class="secondary">切换活动版</button>
         </div>
+        <p id="flow-publish-scope" class="muted"></p>
       </div>
       <div class="design-grid">
         <section class="card graph-card">
           <div class="title-row"><h2>节点与分支</h2><button id="add-node" class="secondary">添加节点</button></div>
+          <section id="graph-diagnostic" aria-label="校验诊断" hidden>
+            <p id="graph-error"></p>
+            <button id="graph-error-node" class="secondary" type="button"></button>
+          </section>
+          <details>
+            <summary>节点列表</summary>
+            <ul id="node-list" class="node-list"></ul>
+          </details>
           <div id="graph" class="graph"><p class="muted">载入样例或打开已保存流程。</p></div>
         </section>
         <section class="card editor-card">
@@ -85,6 +94,17 @@
           </details>
         </section>
       </div>
+      <section id="flow-comparison" class="card trial" aria-labelledby="flow-comparison-title">
+        <h2 id="flow-comparison-title">修订对照</h2>
+        <div class="inline">
+          <label>基准修订<input id="compare-base" type="number" min="1" max="2147483647"></label>
+          <button id="compare-flow" type="button" class="secondary">对照查看修订</button>
+        </div>
+        <section id="flow-changes" tabindex="-1" aria-label="修订差异" hidden>
+          <p id="flow-compare-scope" class="muted"></p>
+          <div id="flow-change-items"></div>
+        </section>
+      </section>
       <section class="card trial">
         <h2>样例试运行</h2>
         <form id="trial-event">

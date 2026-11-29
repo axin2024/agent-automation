@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const { chromium } = require(process.env.AUTOMATION_TEST_PLAYWRIGHT || 'playwright');
 
 async function main() {
@@ -51,16 +52,94 @@ async function main() {
     assert.equal(copy.digest, original.digest);
     assert.equal(flows.find((item) => item.flow === 'portable-copy').active, null);
     assert.equal(flows.find((item) => item.flow === 'customer-care').active, 1);
+    const design = [];
+    for (const width of [1440,390]) design.push(await testDesign(browser, origin, token, api, output, width));
     const review = await testReview(page, api, login, template.fixtures[0]);
     assert.deepEqual(await api('inbox'), receiptBefore);
     assert.deepEqual(errors, []);
     fs.writeFileSync(output, JSON.stringify({
       browser: browser.version(), graph_digest: copy.digest, scoped_bindings: Object.keys(copy.bindings),
       fixture_loaded: true, imported_revision: copy.revision, imported_active: null, source_active: 1,
-      extra_deliveries: 0, review_batch: review,
+      extra_deliveries: 0, design, review_batch: review,
     }, null, 2) + '\n');
   } finally {
     await browser.close();
+  }
+}
+
+async function press(page, target, key = 'Enter') {
+  await target.waitFor();
+  for (let step = 0; step < 110; step++) {
+    if (await target.evaluate(node => node === document.activeElement)) {
+      await page.keyboard.press(key);
+      return;
+    }
+    await page.keyboard.press('Tab');
+  }
+  assert.fail('Keyboard did not reach ' + await target.innerText());
+}
+
+async function testDesign(browser, origin, token, api, output, width) {
+  const page = await browser.newPage({viewport: {width, height: 920}});
+  try {
+    const name = 'design-test-' + width;
+    await page.goto(origin);
+    await page.locator('#token').fill(token);
+    await press(page, page.getByRole('button', {name:'连接', exact:true}));
+    await page.locator('#who').getByText(/fixture-admin/).waitFor();
+    await page.locator('#flow').fill(name);
+    await press(page, page.locator('#sample'));
+    const graphCard = page.locator('.graph-card');
+    await press(page, graphCard.getByText('节点列表', {exact:true}));
+    await press(page, page.locator('#node-list').getByRole('button', {name:'start · start', exact:true}));
+    const next = page.locator('#node-ports input[data-group=edge][data-port=next]');
+    assert.equal(await next.inputValue(), 'classify');
+    await next.fill('absent-node');
+    const apply = page.getByRole('button', {name:'应用到画布', exact:true});
+    await press(page, apply);
+    const rejected = page.waitForResponse(response => response.url().endsWith('/api/graph/validate'));
+    await press(page, page.locator('#validate'));
+    const failure = await rejected;
+    assert.equal(failure.status(), 422);
+    assert.deepEqual((await failure.json()).diagnostic, {node:'start',group:'edge',port:'next'});
+    await press(page, page.getByRole('button', {name:'定位 start · next',exact:true}));
+    assert.equal(await next.evaluate(node => node === document.activeElement),true);
+    await graphCard.locator('#graph-diagnostic').screenshot({path:path.join(path.dirname(output), `workflow-diagnostic-${width}.png`)});
+    await next.fill('classify');
+    await press(page, apply);
+    await press(page, page.locator('#validate'));
+    await page.getByRole('status').filter({hasText:'节点契约通过'}).waitFor();
+    await page.locator('#flow-publish-scope').getByText('发布范围 · 租户 deployment · 环境 test', {exact:true}).waitFor();
+    await press(page, page.locator('#publish'));
+    await page.locator('#message').getByText(/已保存修订 1/).waitFor();
+
+    await press(page, page.locator('#node-list').getByRole('button', {name:'draft · draft', exact:true}));
+    const options = JSON.parse(await page.locator('#node-options').inputValue());
+    await page.locator('#node-options').fill(JSON.stringify({...options,max_tokens:240}));
+    await press(page, apply);
+    await press(page, page.locator('#save'));
+    await page.locator('#message').getByText(/已保存修订 2/).waitFor();
+    assert.equal(await page.locator('#active').inputValue(), '1');
+    assert.equal(await page.locator('#compare-base').inputValue(), '1');
+    await press(page, page.locator('#compare-flow'));
+    const changes = page.locator('#flow-changes');
+    await changes.waitFor();
+    assert.equal(await changes.evaluate(node => node === document.activeElement),true);
+    await changes.getByText(`deployment / test · ${name} · 修订 1 → 2`, {exact:true}).waitFor();
+    assert.equal(await changes.locator('details').count(),1);
+    await press(page, changes.getByText('节点 draft · 变更', {exact:true}));
+    const sides = await changes.locator('pre').allTextContents();
+    assert.deepEqual(sides.map(value => JSON.parse(value).options.max_tokens),[220,240]);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await changes.screenshot({path:path.join(path.dirname(output), `workflow-diff-${width}.png`)});
+    await press(page, page.locator('#activate'));
+    await page.locator('#message').getByText('活动修订已切换到 2', {exact:true}).waitFor();
+    const revisions = await Promise.all([api('flows'), api(`flows/${name}/versions/2`)]);
+    assert.equal(revisions[0].find(item => item.flow === name).active,2);
+    assert.equal(revisions[1].graph.nodes.draft.options.max_tokens,240);
+    return {width, node:'start', port:'next', before:1, after:2, changed_node:'draft', environment:'test', active:2};
+  } finally {
+    await page.context().close();
   }
 }
 

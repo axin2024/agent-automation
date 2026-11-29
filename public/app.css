@@ -53,6 +53,12 @@ button:focus-visible, input:focus-visible, summary:focus-visible, textarea:focus
 .node small { display: block; color: var(--subtle); font-weight: 400; overflow-wrap: anywhere; }
 .node strong { display: block; overflow-wrap: anywhere; }
 .node .node-kind { color: var(--action); font-size: .72rem; letter-spacing: .03em; }
+.node-list { display: grid; gap: 6px; list-style: none; padding: 0; }
+.node-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; overflow-wrap: anywhere; }
+.node-list button[aria-pressed="true"] { border-color: var(--action); }
+#graph-diagnostic { padding: 9px 10px; border: 1px solid #73433d; border-radius: 7px; color: #ffc7bd; overflow-wrap: anywhere; }
+.flow-diff-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 12px; }
+.flow-diff-sides > div { min-inline-size: 0; }
 textarea, pre { font-family: ui-monospace, Consolas, monospace; font-size: .84rem; }
 textarea { resize: vertical; }
 pre { overflow: auto; max-height: 280px; background: #141923; border-radius: 6px; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }

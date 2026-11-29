@@ -192,7 +192,11 @@ try {
     if ($error->status === 401) {
         header('WWW-Authenticate: Bearer');
     }
-    respond(['error' => $error->kind, 'message' => $error->getMessage()], $error->status);
+    $body = ['error' => $error->kind, 'message' => $error->getMessage()];
+    if ($error->diagnostic !== null) {
+        $body['diagnostic'] = $error->diagnostic;
+    }
+    respond($body, $error->status);
 } catch (JsonException) {
     respond(['error' => 'invalid-json', 'message' => 'The supplied JSON could not be parsed.'], 400);
 } catch (Throwable $error) {
