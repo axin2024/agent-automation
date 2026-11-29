@@ -44,6 +44,13 @@ if ($run['result'] !== 'draft-needs-manual' || ($draft['detail']['reason'] ?? ''
 }
 $modelSettings['rates']['input_per_million_micros'] = 1_000_000;
 $app->connections->put($scope, 'draft-demo', 'model', 1, $modelSettings, null);
+$saved = $app->runs->detail($scope, $id);
+$source = array_values(array_filter($saved['history'], static fn (array $step): bool => $step['node'] === 'draft'))[0]['detail']['source'] ?? [];
+if (count($source) !== 4 || ($source['provider'] ?? null) !== 'openai-compatible' ||
+    ($source['connection'] ?? null) !== 'draft-demo' || ($source['revision'] ?? null) !== 1 ||
+    ($source['model'] ?? null) !== 'contract-fixture' || isset($saved['outputs']['draft'])) {
+    throw new RuntimeException('Execution evidence must preserve the invoked model and connection revision even when validation rejects the draft.');
+}
 if (!$app->runs->trigger($scope, 'customer-care', 'contract-fixture', $event)['replayed']) {
     throw new RuntimeException('Identical input should keep the existing billed model attempt.');
 }
@@ -52,4 +59,4 @@ if (($cost['currency'] ?? null) !== 'USD' || $cost['calls'] !== 1 || $cost['esti
     throw new RuntimeException('Cost must use the configured rate frozen at invocation and the actual reported token numbers.');
 }
 echo Values::json(['mode' => 'local-http-contract-fixture', 'run' => $id, 'result' => $run['result'],
-    'reason' => $draft['detail']['reason'], 'usage' => $usage, 'estimated_cost' => $cost, 'approvals' => 0, 'deliveries' => 0]), PHP_EOL;
+    'reason' => $draft['detail']['reason'], 'source' => $source, 'usage' => $usage, 'estimated_cost' => $cost, 'approvals' => 0, 'deliveries' => 0]), PHP_EOL;

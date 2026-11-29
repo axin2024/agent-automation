@@ -81,6 +81,8 @@ summary { cursor: pointer; color: var(--action); margin: 12px 0; }
 .run-sample p { margin: 0; }
 #timeline { display: grid; gap: 5px; margin: 10px 0; }
 #timeline p { padding: 6px 8px; background: var(--surface); border-radius: 5px; overflow-wrap: anywhere; }
+#timeline small { display: block; margin-top: 4px; color: var(--subtle); white-space: pre-line; }
+#run-draft-outputs summary { overflow-wrap: anywhere; }
 #review, #dispatch, #correction { margin-top: 14px; }
 #filter { margin-top: 10px; }
 .case-grid { display: grid; grid-template-columns: minmax(255px, 1fr) minmax(0, 2fr); gap: 14px; }

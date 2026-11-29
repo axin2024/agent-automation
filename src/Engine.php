@@ -134,7 +134,8 @@ final class Engine
 
     private function lookup(Scope $scope, array $row, array $node, array $version, array $input): array
     {
-        $this->activeConnection($scope, $node, $version, 'orders');
+        $connection = $this->activeConnection($scope, $node, $version, 'orders');
+        $source = ['provider' => 'local-orders', 'connection' => $connection['connection'], 'revision' => $connection['revision']];
         $number = $row['override_order'] ?? $input['order_no'];
         $started = hrtime(true);
         $order = $number === '' ? null : $this->orders->get($scope, Orders::orderNumber($number));
@@ -143,11 +144,16 @@ final class Engine
         }
         if ($order === null) {
             $detail = ['attempted' => $number, 'reason' => 'order-not-found'];
+            if ($number !== '') {
+                $detail['source'] = $source;
+            }
             return $node['options']['human_correction']
                 ? ['state' => 'waiting-input', 'detail' => $detail]
                 : ['branch' => 'missing', 'detail' => $detail];
         }
-        return ['branch' => 'found', 'output' => $order, 'detail' => ['order_no' => $number, 'order_version' => $order['version']]];
+        return ['branch' => 'found', 'output' => $order, 'detail' => [
+            'order_no' => $number, 'order_version' => $order['version'], 'source' => $source,
+        ]];
     }
 
     private function requestApproval(Scope $scope, array $row, array $node, array $version, array $input): array
@@ -193,7 +199,13 @@ final class Engine
                 VALUES(?,?,?,?,?,?,?,?)', [...$scope->keys(), $row['id'], $row['cursor'], $row['attempt'], $rates['currency'],
                 $rates['input_per_million_micros'], $rates['output_per_million_micros']]);
         }
-        return ['node' => $node, 'call' => $call, 'attempt' => $row['attempt'], 'cursor' => $row['cursor']];
+        $source = ['provider' => match ($call['mode']) {
+            'rule' => 'local-rules', 'replay' => 'test-replay', 'live' => 'openai-compatible',
+        }, 'connection' => $connection['connection'], 'revision' => $connection['revision']];
+        if ($call['mode'] === 'live') {
+            $source['model'] = $call['model'];
+        }
+        return ['node' => $node, 'call' => $call, 'attempt' => $row['attempt'], 'cursor' => $row['cursor'], 'source' => $source];
     }
 
     private function finishDraft(Scope $scope, array $claim, array $invocation, array $result): void
@@ -217,7 +229,7 @@ final class Engine
                 'branch' => $accepted ? 'ready' : 'error', 'output' => $accepted ? ['draft' => $result['draft']] : [],
                 'detail' => ['mode' => $invocation['call']['mode'], 'prompt_revision' => $invocation['node']['options']['prompt_revision'],
                     'state' => $result['state'], 'reason' => $result['failure'] ?? null,
-                    'milliseconds' => $result['milliseconds']],
+                    'milliseconds' => $result['milliseconds'], 'source' => $invocation['source']],
             ]);
         });
     }

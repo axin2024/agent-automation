@@ -446,13 +446,45 @@ async function openRun(id) {
   }
   if (selectedDelivery) write('delivery', selectedDelivery);
   el('timeline').replaceChildren();
+  const providers = { 'local-orders': '本地订单库', 'local-rules': '本地规则',
+    'test-replay': '测试回放', 'openai-compatible': '兼容 OpenAI 的 API' };
   for (const item of run.history) {
     const line = document.createElement('p');
     line.dataset.history = item.id;
     line.tabIndex = -1;
-    line.textContent = item.node + ' · ' + item.outcome;
+    const parts = [item.node + ' · ' + item.outcome];
+    const detail = item.detail;
+    const source = detail?.source;
+    if (source?.provider) {
+      parts.push(`提供方 · ${providers[source.provider] || source.provider}`);
+      parts.push(`连接 · ${source.connection} v${source.revision}`);
+      if (source.model) parts.push(`配置模型 · ${source.model}`);
+    } else if (detail?.mode || detail?.order_no) {
+      parts.push('提供方 · 历史记录未保存');
+    }
+    if (detail?.mode) parts.push(`生成方式 · ${detail.mode} · 提示词修订 ${detail.prompt_revision}`);
+    if (detail?.order_no) parts.push(`订单证据 · ${detail.order_no} v${detail.order_version}`);
+    if (detail?.reason === 'order-not-found' && detail.attempted) parts.push(`查询结果 · ${detail.attempted} 未找到`);
+    line.append(parts[0]);
+    if (parts.length > 1) {
+      const context = document.createElement('small');
+      context.textContent = parts.slice(1).join('\n');
+      line.append(context);
+    }
     el('timeline').append(line);
   }
+  const drafts = Object.entries(run.outputs ?? {}).filter(([, output]) => output.draft).map(([node, output]) => {
+    const { subject, body } = output.draft;
+    const entry = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = `${node} · ${subject}`;
+    const content = document.createElement('pre');
+    content.textContent = body ?? '草稿正文已按保留策略移除。';
+    entry.append(summary, content);
+    return entry;
+  });
+  el('run-draft-outputs').replaceChildren(...drafts);
+  el('run-drafts').hidden = drafts.length === 0;
   const evaluatedNodes = [...new Set(run.history.filter(item => item.outcome !== 'retry-start').map(item => item.node))];
   el('evaluation').hidden = !can('operator', 'approver') || !evaluatedNodes.length;
   el('feedback-node').replaceChildren(...evaluatedNodes.map(node => new Option(node, node)));

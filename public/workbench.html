@@ -143,7 +143,12 @@
               <div><dt>最近回执</dt><dd id="run-latest-receipt"></dd></div>
             </dl>
             <p id="run-receipt-pending" class="muted" hidden></p>
+            <h3>执行时间线</h3>
             <div id="timeline"></div>
+            <section id="run-drafts" aria-labelledby="run-drafts-title" hidden>
+              <h3 id="run-drafts-title">已保留的工作流草稿</h3>
+              <div id="run-draft-outputs"></div>
+            </section>
             <form id="correction" class="inline" hidden><input id="order-no" required placeholder="ORD-4001" aria-label="纠正后的订单号"><button>继续查单</button></form>
             <section id="review" hidden>
               <h3>待审核的草稿</h3>

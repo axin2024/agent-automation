@@ -167,8 +167,29 @@ async function testReview(page, api, login, event, output) {
   await page.locator('#run-feedback button').click();
   await page.locator('#feedback-records li').filter({ hasText: 'classify · 字段提取正确 · fixture-admin' }).waitFor();
   const quality = [];
+  const sources = [];
+  const original = await api('runs/' + first.id);
+  const lookup = original.history.find(item => item.node === 'lookup');
+  const generation = original.history.find(item => item.node === 'draft');
+  const draft = original.outputs.draft.draft;
+  assert.deepEqual(lookup.detail.source, { provider: 'local-orders', connection: 'orders-demo', revision: 1 });
+  assert.deepEqual(generation.detail.source, { provider: 'local-rules', connection: 'draft-demo', revision: 1 });
+  assert.equal(Object.hasOwn(generation.detail, 'body'), false);
   for (const width of [1260, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    const evidenceLine = page.locator(`#timeline [data-history="${lookup.id}"]`);
+    await evidenceLine.getByText(/提供方 · 本地订单库/).waitFor();
+    assert.match(await evidenceLine.textContent(), new RegExp(`订单证据 · ${lookup.detail.order_no} v${lookup.detail.order_version}`));
+    const generationLine = page.locator(`#timeline [data-history="${generation.id}"]`);
+    await generationLine.getByText(/提供方 · 本地规则/).waitFor();
+    assert.match(await generationLine.textContent(), new RegExp(`提示词修订 ${generation.detail.prompt_revision}`));
+    const drafts = page.getByRole('region', { name: '已保留的工作流草稿' });
+    const summary = drafts.locator('summary').filter({ hasText: draft.subject });
+    if (!(await drafts.locator('pre').isVisible())) await summary.press('Enter');
+    await drafts.locator('pre').waitFor();
+    assert.equal(await drafts.locator('pre').textContent(), draft.body);
+    if (width === 390) await page.screenshot({ path: path.join(path.dirname(output), 'workflow-sources-390.png'), fullPage: true });
+    sources.push({ width, lookup: lookup.detail, generation: generation.detail, draft_subject: draft.subject });
     await page.locator('#stats').click();
     await page.getByRole('button', { name: '字段提取正确 · 1', exact: true }).press('Enter');
     const sample = page.getByRole('region', { name: '抽检样例' }).locator('.run-sample');
@@ -236,7 +257,7 @@ async function testReview(page, api, login, event, output) {
   assert.deepEqual(receipt.items.map((item) => item.state), ['applied', 'rejected']);
   assert.equal(receipt.items[1].error, 'state-conflict');
   assert.equal(dropped, 2);
-  return { assignee_filter: 'fixture-admin', evaluation_saved: true, evaluation_drilldown: quality, dropped_responses: dropped, restored_cursor: 1, finished_items: receipt.completed,
+  return { assignee_filter: 'fixture-admin', evaluation_saved: true, evaluation_drilldown: quality, workflow_sources: sources, dropped_responses: dropped, restored_cursor: 1, finished_items: receipt.completed,
     outcomes: receipt.items.map((item) => item.state), stale_revision: receipt.items[1].error };
 }
 

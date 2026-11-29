@@ -265,10 +265,13 @@ $app->retention->configure($admin, 5, 0, 0);
 $redaction = $app->retention->apply($admin, 1);
 $archived = $app->runs->detail($operator, $first['id']);
 $afterRedaction = $app->deliveries->inbox($operator)[0];
+$draftHistory = array_values(array_filter($archived['history'], static fn (array $step): bool => $step['node'] === 'draft'));
 expect($redaction === ['runs_redacted' => 1, 'metering_deleted' => 0, 'audit_deleted' => 0] &&
     !$archived['body_retained'] && !isset($archived['event']['body']) && !isset($archived['outputs']['start']['body']) &&
     !isset($archived['outputs']['draft']['draft']['body']) && !isset($app->approvals->view($operator, $first['id'])[0]['draft']['body']) &&
     !$afterRedaction['body_retained'] && $afterRedaction['receipt'] === $inbox[0]['receipt'], 'body policy redacts persisted copies and preserves receipts');
+expect(($draftHistory[0]['detail']['source']['connection'] ?? null) === 'draft-demo' &&
+    !isset($draftHistory[0]['detail']['body']) && !isset($draftHistory[0]['detail']['draft']), 'retention preserves the draft invocation reference without retaining the body');
 expect($app->runs->detail($operator, $staleRun['id'])['body_retained'] &&
     $app->runs->trigger($trigger, 'customer-care', 'mailbox', $event)['id'] === $first['id'] &&
     $app->deliveries->reconcile($operator, $delivery['operation'])['receipt'] === $afterRedaction['receipt'],
