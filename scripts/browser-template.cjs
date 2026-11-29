@@ -54,7 +54,7 @@ async function main() {
     assert.equal(flows.find((item) => item.flow === 'customer-care').active, 1);
     const design = [];
     for (const width of [1440,390]) design.push(await testDesign(browser, origin, token, api, output, width));
-    const review = await testReview(page, api, login, template.fixtures[0]);
+    const review = await testReview(page, api, login, template.fixtures[0], output);
     assert.deepEqual(await api('inbox'), receiptBefore);
     assert.deepEqual(errors, []);
     fs.writeFileSync(output, JSON.stringify({
@@ -143,7 +143,7 @@ async function testDesign(browser, origin, token, api, output, width) {
   }
 }
 
-async function testReview(page, api, login, event) {
+async function testReview(page, api, login, event, output) {
   const trigger = (suffix) => api('flows/customer-care/events', {
     source: 'browser-batch', event: { ...event, message: '<review-' + suffix + '@example.test>' },
   });
@@ -161,9 +161,30 @@ async function testReview(page, api, login, event) {
   await page.locator('#runs-tab').click();
   await page.locator('#approval-list button').filter({ hasText: first.id }).click();
   await page.locator('#feedback-node').selectOption('classify');
+  const history = await page.locator('#feedback-attempt').inputValue();
   await page.locator('#feedback-label').selectOption('extraction-correct');
+  await page.locator('#feedback-basis').fill('订单号已与执行记录核对。');
   await page.locator('#run-feedback button').click();
   await page.locator('#feedback-records li').filter({ hasText: 'classify · 字段提取正确 · fixture-admin' }).waitFor();
+  const quality = [];
+  for (const width of [1260, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator('#stats').click();
+    await page.getByRole('button', { name: '字段提取正确 · 1', exact: true }).press('Enter');
+    const sample = page.getByRole('region', { name: '抽检样例' }).locator('.run-sample');
+    await sample.getByText('人工抽检依据 · 订单号已与执行记录核对。', { exact: true }).waitFor();
+    await sample.getByText(/fixture-admin/).waitFor();
+    await sample.getByText(new RegExp(`执行记录 #${history} ·`)).waitFor();
+    const source = sample.locator('pre');
+    await source.waitFor();
+    const evidence = JSON.parse(await source.textContent());
+    assert.deepEqual(evidence, { classification: 'after_sale', order_candidates: 1 });
+    if (width === 390) await page.screenshot({ path: path.join(path.dirname(output), 'quality-sample-390.png'), fullPage: true });
+    await sample.getByRole('button', { name: '打开关联运行' }).press('Enter');
+    await page.locator(`#timeline [data-history="${history}"]:focus`).waitFor();
+    quality.push({ width, run: first.id, history, evidence });
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.locator('#review-assignee').fill('fixture-admin');
   await page.locator('#review-assignment button').click();
   await page.locator('#reviewer-status').filter({ hasText: 'fixture-admin' }).waitFor();
@@ -215,7 +236,7 @@ async function testReview(page, api, login, event) {
   assert.deepEqual(receipt.items.map((item) => item.state), ['applied', 'rejected']);
   assert.equal(receipt.items[1].error, 'state-conflict');
   assert.equal(dropped, 2);
-  return { assignee_filter: 'fixture-admin', evaluation_saved: true, dropped_responses: dropped, restored_cursor: 1, finished_items: receipt.completed,
+  return { assignee_filter: 'fixture-admin', evaluation_saved: true, evaluation_drilldown: quality, dropped_responses: dropped, restored_cursor: 1, finished_items: receipt.completed,
     outcomes: receipt.items.map((item) => item.state), stale_revision: receipt.items[1].error };
 }
 

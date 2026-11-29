@@ -27,6 +27,9 @@ let templatePreview;
 let batchItems = new Map();
 let preparedBatch;
 let viewedBatch;
+let openSampleLabel;
+let sampleCursor;
+let sampleQuery = 0;
 
 function msg(text, failed = false) {
   display('message', text);
@@ -445,19 +448,103 @@ async function openRun(id) {
   el('timeline').replaceChildren();
   for (const item of run.history) {
     const line = document.createElement('p');
+    line.dataset.history = item.id;
+    line.tabIndex = -1;
     line.textContent = item.node + ' · ' + item.outcome;
     el('timeline').append(line);
   }
-  el('evaluation').hidden = !can('operator', 'approver') || run.history.length === 0;
-  el('feedback-node').replaceChildren(...[...new Set(run.history.map((event) => event.node))].map((node) => new Option(node, node)));
-  const labels = Object.fromEntries([...el('feedback-label').options].map((option) => [option.value, option.label]));
+  const evaluatedNodes = [...new Set(run.history.filter(item => item.outcome !== 'retry-start').map(item => item.node))];
+  el('evaluation').hidden = !can('operator', 'approver') || !evaluatedNodes.length;
+  el('feedback-node').replaceChildren(...evaluatedNodes.map(node => new Option(node, node)));
+  el('feedback-basis').value = '';
+  selectFeedbackAttempt();
+  const labels = evaluationLabels();
   const entries = run.evaluations.map((entry) => {
     const row = document.createElement('li');
-    row.textContent = [entry.node, labels[entry.label] || entry.label, entry.actor].join(' · ');
+    row.textContent = [entry.node, labels[entry.label] || entry.label, entry.actor, entry.basis].filter(Boolean).join(' · ');
     return row;
   });
   el('feedback-records').replaceChildren(...entries);
   write('run-json', run);
+}
+
+function selectFeedbackAttempt() {
+  const node = read('feedback-node');
+  const history = selectedRun.history.filter(item => item.node === node && item.outcome !== 'retry-start').reverse();
+  el('feedback-attempt').replaceChildren(...history.map(item => new Option(
+    `#${item.id} · 第 ${item.attempt} 次 · ${item.outcome} · ${item.happened_at} UTC`, item.id)));
+}
+
+function evaluationLabels() {
+  return Object.fromEntries([...el('feedback-label').options].map(option => [option.value, option.label]));
+}
+
+async function metricSamples(label, before) {
+  const query = ++sampleQuery;
+  const result = await request('statistics/evaluations?' + new URLSearchParams({label, before: before ?? ''}));
+  if (query !== sampleQuery) return;
+  openSampleLabel = result.label;
+  sampleCursor = result.next;
+  const list = el('metric-samples-list');
+  if (!before) {
+    list.replaceChildren();
+    display('metric-samples-title', evaluationLabels()[label] + ' · 抽检样例');
+  }
+  for (const sample of result.samples) {
+    const item = document.createElement('article');
+    item.className = 'run-sample';
+    const title = document.createElement('strong');
+    title.textContent = `${sample.flow ? `${sample.flow} v${sample.graph_revision} · ` : ''}${sample.node}`;
+    const review = document.createElement('p');
+    review.textContent = `${sample.actor} · ${sample.happened_at} UTC`;
+    const basis = document.createElement('p');
+    basis.textContent = sample.basis ? `人工抽检依据 · ${sample.basis}` : '未登记人工抽检依据';
+    const execution = document.createElement('p');
+    execution.textContent = sample.history_id ? `执行记录 #${sample.history_id} · 第 ${sample.attempt} 次 · ${sample.outcome} · ${sample.executed_at} UTC`
+      : '此样例没有可读的执行记录';
+    item.append(title, review, basis, execution);
+    if (sample.evidence && Object.keys(sample.evidence).length) {
+      const source = document.createElement('p');
+      source.textContent = '执行依据';
+      const evidence = document.createElement('pre');
+      evidence.textContent = JSON.stringify(sample.evidence, null, 2);
+      item.append(source, evidence);
+    }
+    if (sample.flow) {
+      const jump = document.createElement('button');
+      jump.className = 'secondary';
+      jump.type = 'button';
+      jump.textContent = '打开关联运行';
+      jump.addEventListener('click', async () => {
+        try {
+          await openRun(sample.run);
+          const event = el('timeline').querySelector(`[data-history="${CSS.escape(String(sample.history_id))}"]`);
+          (event ?? el('selected-run')).focus();
+        } catch (error) { msg(error.message, true); }
+      });
+      item.append(jump);
+    }
+    list.append(item);
+  }
+  if (!list.childElementCount) list.textContent = '暂无匹配样例';
+  el('metric-samples-more').hidden = !sampleCursor;
+  el('metric-samples').hidden = false;
+  if (!before) el('metric-samples').focus();
+}
+
+async function loadStatistics() {
+  const report = await request('statistics');
+  const labels = evaluationLabels();
+  el('metric-evaluations').replaceChildren(...report.evaluations.map(entry => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary';
+    button.textContent = `${labels[entry.label] ?? entry.label} · ${entry.count}`;
+    button.addEventListener('click', () => metricSamples(entry.label).catch(error => msg(error.message, true)));
+    return button;
+  }));
+  write('metrics', report);
+  el('metrics').hidden = false;
 }
 
 async function review(action, extra) {
@@ -598,6 +685,12 @@ action('login', 'submit', async () => {
   display('environment', '核对凭据');
   display('who', '连接工作区后设计流程、试运行和处理审批。');
   el('selected-panel').hidden = el('inbox-items').hidden = el('metrics').hidden = true;
+  sampleQuery++;
+  openSampleLabel = sampleCursor = undefined;
+  el('metric-samples').hidden = true;
+  el('metric-evaluations').replaceChildren();
+  el('metric-samples-list').replaceChildren();
+  el('feedback-basis').value = '';
   for (const id of ['run-json', 'delivery', 'inbox-items', 'metrics']) display(id, '');
   el('run-list').replaceChildren();
   el('timeline').replaceChildren();
@@ -790,9 +883,12 @@ action('review-assignment', 'submit', async () => {
     { action: 'assign', revision, expected: assignee, assignee: read('review-assignee') || null });
   await Promise.all([openRun(id), approvalQueue(true)]);
 });
+action('feedback-node', 'change', selectFeedbackAttempt);
 action('run-feedback', 'submit', async () => {
   const id = selectedRun.id;
-  await request('runs/' + id + '/feedback', { node: read('feedback-node'), label: read('feedback-label') });
+  const basis = read('feedback-basis');
+  await request('runs/' + id + '/feedback', { node: read('feedback-node'), label: read('feedback-label'),
+    history_id: Number(read('feedback-attempt')), ...(basis ? {basis} : {}) });
   await openRun(id);
 });
 action('older', 'click', () => runs(false));
@@ -842,4 +938,5 @@ action('reconcile', 'click', async () => {
   if (selectedRun?.id === id) await openRun(id);
 });
 action('inbox', 'click', async () => { write('inbox-items', await request('inbox')); el('inbox-items').hidden = false; });
-action('stats', 'click', async () => { write('metrics', await request('statistics')); el('metrics').hidden = false; });
+action('stats', 'click', loadStatistics);
+action('metric-samples-more', 'click', () => metricSamples(openSampleLabel, sampleCursor));

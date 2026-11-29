@@ -71,6 +71,12 @@ try {
                 respond($app->deliveries->inbox($scope));
             case '/api/statistics':
                 respond($app->statistics($scope));
+            case '/api/statistics/evaluations':
+                $before = queryText('before');
+                if ($before !== '' && (!ctype_digit($before) || strlen($before) > 18)) {
+                    throw Problem::invalid('Invalid evaluation cursor.');
+                }
+                respond($app->evaluationSamples($scope, queryText('label'), (int) $before));
             case '/api/audit':
                 $after = queryText('after');
                 if ($after !== '' && (!ctype_digit($after) || strlen($after) > 18)) {
@@ -162,7 +168,9 @@ try {
                 case 'cancel':
                     respond($app->runs->cancel($scope, $run, intField($input, 'revision', 1)));
                 case 'feedback':
-                    respond($app->feedback($scope, $run, stringField($input, 'node', 64), stringField($input, 'label', 40)));
+                    $history = array_key_exists('history_id', $input) ? intField($input, 'history_id', 1, PHP_INT_MAX) : null;
+                    $basis = array_key_exists('basis', $input) ? stringField($input, 'basis', 500) : null;
+                    respond($app->feedback($scope, $run, stringField($input, 'node', 64), stringField($input, 'label', 40), $history, $basis));
                 case 'approvals':
                     if (!isset($parts[3])) {
                         throw Problem::missing();

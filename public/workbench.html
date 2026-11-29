@@ -135,7 +135,7 @@
         <section class="card detail">
           <div class="title-row"><h2>运行详情</h2><button id="inbox" class="secondary">本地收件箱</button></div>
           <pre id="inbox-items" hidden></pre>
-          <p id="selected-run" class="muted">选择一条运行记录。</p>
+          <p id="selected-run" class="muted" tabindex="-1">选择一条运行记录。</p>
           <section id="selected-panel" hidden>
             <p id="run-trigger" class="muted"></p>
             <dl class="run-recovery" aria-label="运行恢复">
@@ -162,11 +162,13 @@
               <h3>质量抽检</h3>
               <form id="run-feedback">
                 <label>已执行节点<select id="feedback-node" required></select></label>
+                <label>抽检执行记录<select id="feedback-attempt" required></select></label>
                 <label>判定<select id="feedback-label" required>
                   <option value="classification-correct">分类正确</option><option value="classification-wrong">分类错误</option>
                   <option value="extraction-correct">字段提取正确</option><option value="extraction-wrong">字段提取错误</option>
                   <option value="needs-human">需要人工介入</option>
                 </select></label>
+                <label>人工抽检依据<textarea id="feedback-basis" rows="2" maxlength="500"></textarea></label>
                 <button class="secondary">记录判定</button>
               </form>
               <ul id="feedback-records"></ul>
@@ -202,6 +204,11 @@
       </section>
       <section class="card trial">
         <div class="title-row"><h2>工作区指标</h2><button id="stats" class="secondary">读取计量</button></div>
+        <div id="metric-evaluations" class="actions" aria-label="质量抽检指标"></div>
+        <section id="metric-samples" aria-label="抽检样例" tabindex="-1" hidden>
+          <h3 id="metric-samples-title"></h3><div id="metric-samples-list" class="run-list"></div>
+          <button id="metric-samples-more" type="button" class="secondary" hidden>更早的样例</button>
+        </section>
         <pre id="metrics" hidden></pre>
       </section>
     </section>

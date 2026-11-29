@@ -6,6 +6,7 @@ namespace AgentAutomation;
 
 final class Application
 {
+    private const EVALUATION_LABELS = ['classification-correct', 'classification-wrong', 'extraction-correct', 'extraction-wrong', 'needs-human'];
     public readonly Access $access;
     public readonly Orders $orders;
     public readonly Connections $connections;
@@ -122,19 +123,31 @@ final class Application
         return $list;
     }
 
-    public function feedback(Scope $scope, string $run, string $node, string $label): array
+    public function feedback(Scope $scope, string $run, string $node, string $label, ?int $history = null, ?string $basis = null): array
     {
         $scope->require('operator', 'approver');
         Values::identifier($node, 'node');
-        if (!in_array($label, ['classification-correct', 'classification-wrong', 'extraction-correct', 'extraction-wrong', 'needs-human'], true)) {
+        if (!in_array($label, self::EVALUATION_LABELS, true)) {
             throw Problem::invalid('Unknown evaluation label.');
         }
+        if ($basis !== null) {
+            $basis = Values::text($basis, 'review basis', 500);
+        }
         $this->runs->row($scope, $run);
-        if ($this->db->one("SELECT id FROM node_history WHERE tenant=? AND environment=? AND run=? AND node=? AND outcome<>'retry-start' LIMIT 1",
-            [...$scope->keys(), $run, $node]) === null) {
+        $criterion = $history === null ? '' : ' AND id=?';
+        $args = [...$scope->keys(), $run, $node];
+        if ($history !== null) {
+            $args[] = $history;
+        }
+        $execution = $this->db->one("SELECT id FROM node_history WHERE tenant=? AND environment=? AND run=? AND node=?
+            AND outcome<>'retry-start'" . $criterion . ' ORDER BY id DESC LIMIT 1', $args);
+        if ($execution === null) {
             throw Problem::missing();
         }
-        $value = ['node' => $node, 'label' => $label];
+        $value = ['node' => $node, 'label' => $label, 'history_id' => $execution['id']];
+        if ($basis !== null) {
+            $value['basis'] = $basis;
+        }
         $this->db->audit($scope, 'evaluation', $run, $value);
         return $value;
     }
@@ -142,7 +155,29 @@ final class Application
     public function evaluations(Scope $scope, string $run): array
     {
         $scope->require('operator', 'author', 'approver');
-        return $this->db->all("SELECT actor,detail->>'$.node' AS node,detail->>'$.label' AS label,happened_at FROM audit
+        return $this->db->all("SELECT actor,detail->>'$.node' AS node,detail->>'$.label' AS label,
+            detail->>'$.history_id' AS history_id,detail->>'$.basis' AS basis,happened_at FROM audit
             WHERE tenant=? AND environment=? AND action='evaluation' AND object=? ORDER BY id DESC LIMIT 50", [...$scope->keys(), $run]);
+    }
+
+    public function evaluationSamples(Scope $scope, string $label, int $before): array
+    {
+        $scope->require('operator', 'author', 'approver');
+        if (!in_array($label, self::EVALUATION_LABELS, true)) {
+            throw Problem::invalid('Unknown evaluation label.');
+        }
+        $rows = $this->db->all("SELECT a.id,a.object AS run,a.actor,a.happened_at,a.detail->>'$.node' AS node,
+            a.detail->>'$.basis' AS basis,r.flow,r.graph_revision,h.id AS history_id,h.attempt,h.outcome,h.detail AS evidence,
+            h.happened_at AS executed_at FROM audit a
+            LEFT JOIN runs r ON (r.tenant,r.environment,r.id)=(a.tenant,a.environment,a.object)
+            LEFT JOIN node_history h ON (h.tenant,h.environment,h.run)=(a.tenant,a.environment,a.object)
+                AND h.id=CAST(a.detail->>'$.history_id' AS UNSIGNED) AND h.node=(a.detail->>'$.node')
+            WHERE a.tenant=? AND a.environment=? AND a.action='evaluation' AND a.detail->>'$.label'=?
+                AND (?=0 OR a.id<?) ORDER BY a.id DESC LIMIT 51", [...$scope->keys(), $label, $before, $before]);
+        $items = array_slice($rows, 0, 50);
+        foreach ($items as &$item) {
+            $item['evidence'] = $item['evidence'] === null ? null : Values::decode($item['evidence']);
+        }
+        return ['label' => $label, 'samples' => $items, 'next' => count($rows) > 50 ? $items[49]['id'] : null];
     }
 }

@@ -240,6 +240,18 @@ expect($timings['human-review'] === 2 && $timings['human-correction'] === 1 && $
     'human wait, model and local adapter duration have separate scoped totals');
 expect(array_column($metrics['evaluations'], 'count', 'label') === ['extraction-wrong' => 1] &&
     $app->evaluations($operator, $missing['id'])[0]['actor'] === $operator->actor, 'feedback is linked to the run and reviewer');
+$samples = $app->evaluationSamples($operator, 'extraction-wrong', 0);
+$sample = $samples['samples'][0];
+expect($samples['next'] === null && $sample['run'] === $missing['id'] && $sample['actor'] === $operator->actor &&
+    $sample['history_id'] > 0 && $sample['evidence'] !== null && $sample['basis'] === null &&
+    $app->evaluationSamples($operator, 'extraction-wrong', $sample['id'])['samples'] === [] &&
+    $app->evaluationSamples($production, 'extraction-wrong', 0)['samples'] === [],
+    'evaluation drilldown is scoped and resolves its original execution');
+reject(404, fn () => $app->feedback($operator, $staleRun['id'], 'classify', 'extraction-wrong', $sample['history_id']));
+$db->audit($operator, 'evaluation', $missing['id'], ['node' => 'classify', 'label' => 'extraction-wrong']);
+$historic = $app->evaluationSamples($operator, 'extraction-wrong', 0)['samples'][0];
+expect($historic['history_id'] === null && $historic['evidence'] === null && $historic['run'] === $missing['id'],
+    'legacy evaluation stays visible without inferring an execution it did not store');
 
 $db->exec('UPDATE runs SET updated_at=UTC_TIMESTAMP(6)-INTERVAL 10 DAY WHERE tenant=? AND environment=? AND id IN (?,?)',
     [...$admin->keys(), $first['id'], $staleRun['id']]);
