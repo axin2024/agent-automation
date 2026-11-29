@@ -293,6 +293,12 @@
               <button id="case-preflight" class="secondary" type="button">检查历史流程</button>
               <button id="case-intake-policy" class="secondary" type="button" hidden>切换案件受理</button>
             </div>
+            <section id="case-supervision" class="case-items" aria-label="案件督办" tabindex="-1" hidden>
+              <div id="case-metrics-summary" class="case-items"></div>
+              <h3>当前逾期</h3><div id="case-overdue" class="case-items"></div>
+              <h3>近期重开</h3><div id="case-reopened" class="case-items"></div>
+              <details><summary>全部督办指标</summary><pre id="case-metrics-aggregate"></pre></details>
+            </section>
             <pre id="case-metrics" hidden></pre>
           </details>
         </div>

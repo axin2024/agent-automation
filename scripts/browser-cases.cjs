@@ -237,7 +237,7 @@ async function main() {
     await recommendations.getByRole('button', {name: '保留修订', exact: true}).press('Enter');
     await recommendations.getByText('refund → insufficient', {exact: true}).waitFor();
     const humanProposal = await recommendations.getAttribute('data-proposal');
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.proposal), humanProposal);
+    await page.locator(`[data-proposal="${humanProposal}"]:focus`).waitFor();
     const revision = (await api('cases/' + caseID + '/assistant')).find(item => item.proposal_id === humanProposal);
     assert.equal(revision.based_on, modelProposal);
     assert.deepEqual(revision.suggestion.citations, originalSuggestion.citations.slice(0, 1));
@@ -357,12 +357,57 @@ async function main() {
         milestones: ['navigation to saved case', 'administrator authentication', 'closed case title visible'],
       });
     }
+    const supervision = [];
+    if (overnightFixture?.supervision) {
+      const expected = overnightFixture.supervision;
+      const reason = 'The repaired parcel was returned again.';
+      await page.setViewportSize({width: 1260, height: 900});
+      await page.locator('#case-reopen-reason').fill(reason);
+      await page.locator('#case-reopen button').press('Enter');
+      await waitForText('#case-overview', '轮次 2');
+      const templatePanel = page.locator('#case-template-panel');
+      if (await templatePanel.getAttribute('open') === null) await templatePanel.locator('summary').first().click();
+      for (const width of [1260, 390]) {
+        await page.setViewportSize({width, height: 900});
+        await page.locator('#case-metrics-load').press('Enter');
+        const overdue = page.locator(`#case-overdue [data-case="${expected.case_id}"]`);
+        await overdue.getByText(expected.escalation_id, {exact: true}).waitFor();
+        await overdue.getByText('fixture-admin', {exact: true}).waitFor();
+        await overdue.getByText('待完成调查', {exact: true}).waitFor();
+        await overdue.getByText(/责任人 investigator/).waitFor();
+        await overdue.getByText(/09:30 Asia\/Shanghai/).first().waitFor();
+        const reopened = page.locator(`#case-reopened [data-case="${caseID}"]`);
+        await reopened.getByText(decision.receipt_id, {exact: true}).waitFor();
+        await reopened.getByText('第 2 轮 · 调查中', {exact: true}).waitFor();
+        await reopened.getByText(/未分派/).waitFor();
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        if (width === 390) await page.screenshot({path: join(dirname(output), 'case-supervision-390.png'), fullPage: true});
+        const [named] = await Promise.all([page.waitForEvent('download'), overdue.getByRole('button', {name: '导出具名记录'}).press('Enter')]);
+        const namedExport = JSON.parse(fs.readFileSync(await named.path(), 'utf8'));
+        assert.equal(namedExport.case.template.calendar.zone, 'Asia/Shanghai');
+        assert.equal(namedExport.case.escalations[0].escalation_id, expected.escalation_id);
+        assert.equal(namedExport.case.assignments[0].assignment_id, expected.assignment_id);
+        assert.equal(namedExport.case.assignments[0].assignee, 'investigator');
+        await reopened.getByRole('button', {name: '打开案件'}).press('Enter');
+        await page.locator('#case-title:focus').waitFor();
+        if (await page.locator('#case-timeline-panel').getAttribute('open') === null) {
+          await page.locator('#case-timeline-panel summary').first().click();
+        }
+        await page.getByRole('heading', {name: '第 1 轮 · 首次受理'}).waitFor();
+        await page.getByRole('heading', {name: '第 2 轮 · 重新受理'}).waitFor();
+        await page.getByText('上一轮 1 · 重开原因 ' + reason, {exact: true}).waitFor();
+        assert.equal((await api('cases/' + caseID + '/decisions')).filter(x => x.receipt_id === decision.receipt_id).length, 1);
+        supervision.push({width, overdue_case: expected.case_id, escalation_id: expected.escalation_id, owner: 'investigator',
+          delegate: namedExport.case.assignments[0].delegate, reopened_case: caseID, round: 2, previous_receipt: decision.receipt_id});
+      }
+    }
+    assert.deepEqual(errors, []);
     fs.writeFileSync(output, JSON.stringify({ browser: browser.version(), mobile_css_width: dimensions.viewport, browser_errors: errors,
       token_roles: Object.keys(profiles), case_id: caseID, evidence_count: snapshot.evidence.length, decision_id: decision.decision_id,
       receipt_id: decision.receipt_id, amount_minor: decision.outcome.amount_minor, signatures: decision.votes.length,
-      final_state: snapshot.case.state, timeline_events: snapshot.timeline.length, export_verified: true,
+      final_state: snapshot.case.state, persisted_round: supervision[0]?.round ?? 1, timeline_events: snapshot.timeline.length, export_verified: true,
       stale_signoff_http: stale.status(), old_decision_id: original.decision_id, old_parameter_hash: original.args_hash, applied_parameter_hash: replacement.args_hash,
-      mobile_widths: [390, 320], reopened_from_case_link: true, overnight,
+      mobile_widths: [390, 320], reopened_from_case_link: true, overnight, supervision,
       opinion_comparison: {widths: opinionWidths, investigation_proposal: investigationProposal, model_proposal: modelProposal,
         human_proposal: humanProposal, original_citations: originalSuggestion.citations, revised_citations: revision.suggestion.citations} }, null, 2) + '\n');
   } finally {

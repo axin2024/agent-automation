@@ -7,6 +7,8 @@ const assistantNames = { classify: '案件分类', investigate: '调查摘要', 
 const assistantStates = { pending: '等待模型', ready: '可供复核', 'needs-human': '需要人工判断',
   interrupted: '调用中断', stale: '对应旧证据', superseded: '已被人工修订' };
 const taskStages = { investigate: ['investigating', 'needs-evidence'], 'review-operations': ['review'], 'review-finance': ['review'], decision: ['decision'] };
+const blockers = { investigating: '待完成调查', 'needs-evidence': '待补齐所需证据', review: '待完成部门复核', decision: '待提交拟办方案',
+  'awaiting-votes': '待补齐签核', 'ready-to-dispatch': '等待连接器执行', reconcile: '待确认外部回执' };
 const assistantGroups = { classify: ['investigate'], investigate: ['investigate', 'review-operations'], recommend: ['review-finance', 'decision'] };
 const assignmentActions = { assign: '分派', transfer: '转派', delegate: '授权代办', revoke: '撤销代办', complete: '完成', claim: '认领' };
 const voteRoles = { operations: '运营', finance: '财务' };
@@ -48,7 +50,8 @@ function resetCases() {
   if (el('case-vote').open) el('case-vote').close();
   el('case-vote-facts').replaceChildren();
   el('case-intake-policy').hidden = true;
-  el('case-detail').hidden = el('case-export').hidden = el('case-metrics').hidden = true;
+  el('case-detail').hidden = el('case-export').hidden = el('case-metrics').hidden = el('case-supervision').hidden = true;
+  for (const id of ['case-metrics-summary', 'case-overdue', 'case-reopened', 'case-metrics-aggregate']) el(id).replaceChildren();
   el('case-list').replaceChildren();
   el('case-types').replaceChildren();
   display('case-title', '案件详情');
@@ -256,8 +259,15 @@ async function openCase(id, focus = false) {
   el('case-decisions').replaceChildren(...decisions.map(decisionCard));
   el('case-links').replaceChildren(...record.runs.map((run) => caseCard(run.flow + ' v' + run.graph_revision + ' · ' + run.state,
     run.run + ' · ' + run.actor + ' · ' + caseTime(run.linked_at))));
-  const eventCards = events.map(timelineCard);
-  el('case-events').replaceChildren(...eventCards);
+  const timeline = el('case-events');
+  timeline.replaceChildren();
+  for (const event of events) {
+    if (event.action === 'case-opened' || (event.action === 'case-stage' && event.detail.previous_round)) {
+      const round = event.detail.case_round;
+      timeline.append(caseText('h4', round === 1 ? '第 1 轮 · 首次受理' : `第 ${round} 轮 · 重新受理`));
+    }
+    timeline.append(timelineCard(event));
+  }
   if (focus) el('case-title').focus();
 }
 
@@ -350,11 +360,13 @@ function caseFacts(target, facts) {
 function timelineCard(event) {
   const detail = event.detail;
   const phase = detail.to && (stages[detail.to] || detail.to);
-  const card = caseCard((eventNames[event.action] || event.action) + (phase ? ' · ' + phase : ''), event.actor + ' · ' + caseTime(event.happened_at));
+  const label = event.action === 'case-stage' && detail.previous_round ? '重开案件' : (eventNames[event.action] || event.action);
+  const card = caseCard(label + (phase ? ' · ' + phase : ''), event.actor + ' · ' + caseTime(event.happened_at));
   if (detail.restricted) {
     card.append(caseText('small', '该事件详情受权限限制'));
   } else {
     if (detail.case_round) card.append(caseText('small', '轮次 ' + detail.case_round));
+    if (detail.previous_round) card.append(caseText('p', `上一轮 ${detail.previous_round} · 重开原因 ${detail.reason}`));
     if (event.action === 'case-assignment-transfer') card.append(caseText('p', `接手人 ${detail.assignee} · ${detail.handoff}`));
     if (detail.receipt_id) card.append(caseText('code', detail.receipt_id));
     if (detail.decision_id) card.append(caseButton('查看关联决定', () => showCaseTarget('case-decision-panel', 'decision-' + detail.decision_id)));
@@ -625,15 +637,53 @@ action('case-template', 'submit', async () => {
   await listCases();
   msg('模板版本 ' + result.case_type_rev + ' 已发布。');
 });
-async function caseMetrics() {
+function supervisionList(id, result) {
+  const root = el(id);
+  root.replaceChildren(...result.items.map(record => {
+    const item = caseCard(record.subject, `第 ${record.case_round} 轮 · ${stages[record.state] ?? record.state}`);
+    const zone = record.business_zone;
+    const facts = caseFacts(caseText('dl', ''), [
+      ['当前卡点', blockers[record.state]],
+      ['业务到期时间', record.state === 'closed' ? undefined : caseTime(record.deadline, zone)],
+      ['督办接收人', record.recipient], ['督办回执', record.escalation_id],
+      ['督办时间', caseTime(record.escalated_at, zone)],
+      ['上一轮办结', record.previous_closed_at ? `第 ${record.case_round - 1} 轮 · ${caseTime(record.previous_closed_at, zone)}` : undefined],
+      ['上一轮外部回执', record.previous_receipt],
+    ]);
+    facts.className = 'case-facts';
+    item.append(facts);
+    for (const task of record.pending_assignments) {
+      item.append(caseText('p', [taskNames[task.task_role], task.assignee ? `责任人 ${task.assignee}` : '未分派',
+        task.delegate && `代办 ${task.delegate}`, caseTime(task.due_at, zone), task.handoff].filter(Boolean).join(' · ')));
+    }
+    const actions = caseText('div', '');
+    actions.className = 'actions';
+    actions.append(caseButton('打开案件', () => openCase(record.case_id, true)),
+      caseButton('导出具名记录', () => downloadCase(record.case_id)));
+    item.dataset.case = record.case_id;
+    item.append(actions);
+    return item;
+  }));
+  if (!result.items.length) root.append(caseText('p', '暂无案件'));
+  if (result.more) root.append(caseText('p', '显示 50 件。可以在案件列表里继续按案件编号或标题查找。'));
+}
+
+async function caseMetrics(focus = false) {
   const report = await request('cases/metrics');
   caseIntakeEnabled = report.intake_enabled;
   el('case-intake-policy').hidden = false;
   display('case-intake-policy', caseIntakeEnabled ? '暂停受理新案件' : '开放案件受理');
-  write('case-metrics', report);
-  el('case-metrics').hidden = false;
+  el('case-metrics-summary').replaceChildren(...report.by_type.map(row => caseCard(row.case_type,
+    `${row.total} 件 · 重开 ${row.reopened} 件（${(100 * row.reopened / row.total).toFixed(1)}%）` +
+    (row.mean_minutes === null ? '' : ` · 案件平均 ${Math.round(row.mean_minutes)} 分钟`))));
+  supervisionList('case-overdue', report.overdue_cases);
+  supervisionList('case-reopened', report.reopened_cases);
+  write('case-metrics-aggregate', { by_stage: report.by_stage, by_type: report.by_type, decisions: report.decisions });
+  el('case-metrics').hidden = true;
+  el('case-supervision').hidden = false;
+  if (focus) el('case-supervision').focus();
 }
-action('case-metrics-load', 'click', caseMetrics);
+action('case-metrics-load', 'click', () => caseMetrics(true));
 action('case-preflight', 'click', async () => {
   write('case-metrics', await request('cases/preflight'));
   el('case-metrics').hidden = false;
@@ -658,8 +708,7 @@ action('case-propose', 'submit', async () => {
     ...(kind === 'refund' ? { amount_minor: Number(read('case-amount')), payee: read('case-payee') } : {}),
     ...(read('case-based-on') ? { based_on: read('case-based-on') } : {}) });
 });
-action('case-export', 'click', async () => {
-  const id = activeCase.case_id;
+async function downloadCase(id) {
   const snapshot = await request('cases/' + id + '/export');
   const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' }));
   const download = document.createElement('a');
@@ -667,6 +716,7 @@ action('case-export', 'click', async () => {
   download.download = 'case-' + id + '.json';
   download.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+}
+action('case-export', 'click', () => downloadCase(activeCase.case_id));
 action('case-link', 'submit', async () => { await mutateCase('link-run', { run: read('case-run-id') }); });
 action('case-reopen', 'submit', async () => { await mutateCase('reopen', { reason: read('case-reopen-reason') }); });

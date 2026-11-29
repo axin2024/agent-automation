@@ -44,8 +44,22 @@ if (($argv[1] ?? '') === '--overnight-fixture') {
     caseCheck($prior['due_at'] === $current['due_at'] && $current['assignee'] === 'investigator' &&
         $current['assignment_id'] === $prior['assignment_id'] && $changed['lease_rev'] === $prior['lease_rev'] + 1,
         'Transfer changes the owner and lease with the original due time.');
+    $prepared = $clock->format('Y-m-d');
+    $clock = $today->modify('last monday')->modify('-4 weeks')->modify('-3 days')->setTime(16, 30);
+    $db->exec('SET timestamp=' . $clock->getTimestamp());
+    $past = $app->cases->intake($supervisor, 'browser-supervision', ['case_type' => 'overnight-returns', 'source' => 'after-sales',
+        'external_ref' => 'browser-supervision', 'customer_ref' => 'browser-supervision', 'subject' => 'Weekend SLA follow-up'])['case_id'];
+    caseWriteTask($app, $deputy, $past, 'investigate', 'claim');
+    caseWriteTask($app, $deputy, $past, 'investigate', 'transfer', ['actor' => 'investigator', 'handoff' => $handoff]);
+    $clock = $clock->modify('next monday')->setTime(9, 30, 1);
+    $db->exec('SET timestamp=' . $clock->getTimestamp());
+    $app->cases->escalate();
+    $pastCase = $app->cases->detail($supervisor, $past);
+    caseCheck(count($pastCase['escalations']) === 1, 'weekday escalation is recorded exactly once');
     echo Values::json(['case_id' => $case, 'complete_handoff' => $handoff, 'evidence' => $material, 'task' => $current,
-        'prepared_date' => $clock->format('Y-m-d'), 'reopen_date' => $today->format('Y-m-d')]);
+        'prepared_date' => $prepared, 'reopen_date' => $today->format('Y-m-d'),
+        'supervision' => ['case_id' => $past, 'assignment_id' => $pastCase['assignments'][0]['assignment_id'],
+            'escalation_id' => $pastCase['escalations'][0]['escalation_id']]]);
     exit;
 }
 
@@ -218,14 +232,27 @@ $executed = $app->caseDecisions->list($supervisor, $case)[0];
 caseCheck($executed['receipt_id'] !== null && $executed['outcome']['amount_minor'] === 10000 &&
     $executed['outcome']['payee'] === 'demo-alternate' && count($executed['votes']) === 2, 'A9 exact execution and readback');
 caseCheck($app->cases->detail($supervisor, $separate)['deadline'] === '2026-11-30 01:30:00.000000', 'A11 Friday business-time deadline');
+caseWriteTask($app, $deputy, $separate, 'investigate', 'claim');
 $clock = new DateTimeImmutable('2026-11-28T01:30:01Z');
 caseCheck(!$app->cases->escalate(), 'no alert on weekend');
+caseCheck($app->cases->metrics($supervisor)['overdue_cases']['items'] === [], 'no overdue case during a non-working weekend');
 $clock = new DateTimeImmutable('2026-11-30T01:30:01Z');
+caseCheck($app->cases->metrics($supervisor)['overdue_cases']['items'][0]['escalation_id'] === null, 'overdue is visible before notification');
 caseCheck($app->cases->escalate() && !$app->cases->escalate(), 'Monday exactly one escalation');
 caseCheck(count($app->cases->detail($supervisor, $separate)['escalations']) === 1, 'escalation is readable');
 $closed = $app->cases->detail($supervisor, $case);
 $reopen = $app->cases->reopen($supervisor, $case, 'reopen-first', ['revision' => $closed['revision'], 'reason' => 'Second issue after delivery.']);
 caseCheck($reopen['case_round'] === 2, 'A12 new round');
+$supervision = $app->cases->metrics($supervisor);
+$overdue = $supervision['overdue_cases']['items'][0];
+$reopened = $supervision['reopened_cases']['items'][0];
+caseCheck($overdue['case_id'] === $separate && $overdue['business_zone'] === 'Asia/Shanghai' &&
+    $overdue['recipient'] === $supervisor->actor && $overdue['pending_assignments'][0]['assignee'] === $deputy->actor &&
+    $reopened['case_id'] === $case && $reopened['case_round'] === 2 && $reopened['previous_receipt'] === $executed['receipt_id'] &&
+    $reopened['pending_assignments'][0]['assignee'] === null && $reopened['escalation_id'] === null,
+    'supervision distinguishes named current responsibility, prior closure and the new round');
+caseCheck($app->cases->metrics($outside)['overdue_cases']['items'] === [], 'escalation is scoped to the case workspace');
+caseReject(403, fn () => $app->cases->metrics($investigator));
 caseWriteTask($app, $investigator, $case, 'investigate', 'claim');
 caseMaterial($app, $investigator, $case, 'customer-summary', 'quality');
 caseMaterial($app, $investigator, $case, 'order', 'delivered');

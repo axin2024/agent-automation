@@ -208,17 +208,59 @@ final class Cases
     {
         $scope->require('admin');
         $db = $this->store->db;
-        return [
+        $now = $this->store->now()->format('Y-m-d H:i:s.u');
+        return $db->transaction(fn (): array => [
             'intake_enabled' => (bool) ($db->one('SELECT enabled FROM case_intake_policy WHERE tenant=? AND environment=?',
                 $scope->keys())['enabled'] ?? false),
-            'by_stage' => $db->all('SELECT state,COUNT(*) AS total,SUM(escalated) AS overdue FROM service_cases
-                WHERE tenant=? AND environment=? GROUP BY state ORDER BY state', $scope->keys()),
+            'by_stage' => $db->all("SELECT state,COUNT(*) AS total,SUM(escalated) AS overdue,
+                SUM(state<>'closed' AND deadline<=?) AS active_overdue FROM service_cases
+                WHERE tenant=? AND environment=? GROUP BY state ORDER BY state", [$now, ...$scope->keys()]),
             'by_type' => $db->all("SELECT case_type,COUNT(*) AS total,SUM(case_round>1) AS reopened,
                 AVG(IF(closed_at IS NULL,NULL,TIMESTAMPDIFF(MINUTE,opened_at,closed_at))) AS mean_minutes
                 FROM service_cases WHERE tenant=? AND environment=? GROUP BY case_type ORDER BY case_type", $scope->keys()),
             'decisions' => $db->all('SELECT state,COUNT(*) AS total FROM case_decisions
                 WHERE tenant=? AND environment=? GROUP BY state ORDER BY state', $scope->keys()),
-        ];
+            'overdue_cases' => $this->supervisionCases($scope, $now, false),
+            'reopened_cases' => $this->supervisionCases($scope, $now, true),
+        ]);
+    }
+
+    private function supervisionCases(Scope $scope, string $now, bool $reopened): array
+    {
+        $db = $this->store->db;
+        $condition = $reopened ? 'c.case_round>1' : "c.state<>'closed' AND c.deadline<=?";
+        $order = $reopened ? 'prior.accepted_at DESC,c.case_id' : 'c.deadline,c.case_id';
+        $args = $reopened ? $scope->keys() : [...$scope->keys(), $now];
+        $rows = $db->all("SELECT c.case_id,c.subject,c.case_type,c.case_round,c.state,c.deadline,
+                t.definition->>'$.calendar.zone' AS business_zone,e.escalation_id,e.recipient,e.created_at AS escalated_at,
+                prior.decision_id AS previous_decision,prior.receipt_id AS previous_receipt,prior.accepted_at AS previous_closed_at
+            FROM service_cases c JOIN case_type_versions t ON (t.tenant,t.environment,t.case_type,t.revision)=
+                (c.tenant,c.environment,c.case_type,c.case_type_rev)
+            LEFT JOIN case_escalations e ON (e.tenant,e.environment,e.case_id,e.case_round)=
+                (c.tenant,c.environment,c.case_id,c.case_round) AND e.reason='sla-expired'
+            LEFT JOIN case_decisions d ON (d.tenant,d.environment,d.case_id,d.case_round)=
+                (c.tenant,c.environment,c.case_id,c.case_round-1) AND d.state='executed'
+            LEFT JOIN case_dispatch prior ON (prior.tenant,prior.environment,prior.case_id,prior.decision_id)=
+                (d.tenant,d.environment,d.case_id,d.decision_id) AND prior.state='executed'
+            WHERE c.tenant=? AND c.environment=? AND $condition ORDER BY $order LIMIT 51", $args);
+        $items = array_slice($rows, 0, 50);
+        if ($items === []) {
+            return ['items' => [], 'more' => false];
+        }
+        $ids = array_column($items, 'case_id');
+        $markers = implode(',', array_fill(0, count($ids), '?'));
+        $assignments = [];
+        foreach ($db->all("SELECT a.case_id,a.task_role,a.assignment_id,a.assignee,a.handoff,
+                IF(a.delegated_until>?,a.delegate,NULL) AS delegate,a.due_at
+            FROM case_assignments a JOIN service_cases c USING(tenant,environment,case_id,case_round)
+            WHERE a.tenant=? AND a.environment=? AND a.case_id IN ($markers) AND a.state<>'complete'
+            ORDER BY a.due_at,a.task_role", [$now, ...$scope->keys(), ...$ids]) as $task) {
+            $assignments[$task['case_id']][] = $task;
+        }
+        foreach ($items as &$row) {
+            $row['pending_assignments'] = $assignments[$row['case_id']] ?? [];
+        }
+        return ['items' => $items, 'more' => count($rows) > 50];
     }
 
     public function setIntake(Scope $scope, bool $enabled): array

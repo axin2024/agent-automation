@@ -135,8 +135,10 @@ try {
     }
     if ($env:AUTOMATION_TEST_CASE_BROWSER_REPORT) {
         $caseResult = Get-Content -LiteralPath $env:AUTOMATION_TEST_CASE_BROWSER_REPORT -Raw | ConvertFrom-Json
+        $caseWatch = if ($caseResult.supervision.Count -gt 0) { $caseResult.supervision[0] } else { $null }
         & $Php @Extensions tests/caserestore.php $caseResult.case_id $caseResult.decision_id $caseResult.receipt_id `
-            $caseResult.old_decision_id $caseResult.old_parameter_hash $caseResult.applied_parameter_hash
+            $caseResult.old_decision_id $caseResult.old_parameter_hash $caseResult.applied_parameter_hash $caseResult.persisted_round `
+            $caseWatch.overdue_case $caseWatch.escalation_id
         if ($LASTEXITCODE -ne 0) { throw 'Restored case decision failed verification.' }
     }
     Write-Output $evidence
