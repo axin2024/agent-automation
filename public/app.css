@@ -65,6 +65,13 @@ summary { cursor: pointer; color: var(--action); margin: 12px 0; }
 #review, #dispatch, #correction { margin-top: 14px; }
 #filter { margin-top: 10px; }
 .case-grid { display: grid; grid-template-columns: minmax(255px, 1fr) minmax(0, 2fr); gap: 14px; }
+#case-workspace { color: #292637; --panel: #fffdf9; --surface: #f5f1eb; --line: #d8cfdf; --subtle: #60586c; --action: #494087; }
+#case-workspace button:not(.secondary, .run-link) { color: #fff; }
+#case-workspace button.secondary { color: var(--action); }
+#case-workspace button { min-height: 44px; white-space: normal; }
+#case-workspace select:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+#case-workspace pre { color: inherit; background: #ece6f2; }
+#case-workspace .run-link[aria-current=true] { border-color: var(--action); box-shadow: inset 3px 0 var(--action); }
 .case-column, .case-items { min-width: 0; display: grid; gap: 10px; align-content: start; }
 .case-column details, .case-column form { margin-top: 5px; }
 .case-overview { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 0 14px; color: var(--subtle); }
@@ -73,6 +80,14 @@ summary { cursor: pointer; color: var(--action); margin: 12px 0; }
 .case-item:target, .case-item:focus { outline: 2px solid var(--action); }
 .case-item p, .case-item small { color: var(--subtle); }
 .case-item a { color: var(--action); }
+.case-item[data-state=invalidated] { border-inline-start: 4px solid #a27842; }
+.case-item[data-state=executed] { border-inline-start: 4px solid #43725d; }
+.case-facts { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: 5px 10px; margin: 9px 0; }
+.case-facts dt { color: var(--subtle); }
+.case-facts dd { margin: 0; overflow-wrap: anywhere; }
+#case-vote { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: min(32rem, calc(100vw - 28px)); max-height: calc(100dvh - 28px); overflow: auto; }
+#case-vote::backdrop { background: #171322a6; }
+#case-vote-error { color: #9f2734; }
 .case-check input { width: auto; }
 #case-title, #case-caption { overflow-wrap: anywhere; }
 #case-metrics-load { margin-top: 10px; }
@@ -82,4 +97,8 @@ summary { cursor: pointer; color: var(--action); margin: 12px 0; }
   .heading, .toolbar { align-items: stretch; flex-direction: column; }
   .design-grid, .case-grid { grid-template-columns: minmax(0, 1fr); }
   .toolbar .inline { flex-wrap: wrap; }
+}
+@media (max-width: 460px) {
+  #case-workspace .two { grid-template-columns: minmax(0, 1fr); }
+  #case-workspace .title-row, #case-workspace .inline { flex-wrap: wrap; }
 }

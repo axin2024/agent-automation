@@ -7,6 +7,11 @@ const assistantNames = { classify: '案件分类', investigate: '调查摘要', 
 const taskStages = { investigate: ['investigating', 'needs-evidence'], 'review-operations': ['review'], 'review-finance': ['review'], decision: ['decision'] };
 const assistantGroups = { classify: ['investigate'], investigate: ['investigate', 'review-operations'], recommend: ['review-finance', 'decision'] };
 const assignmentActions = { assign: '分派', transfer: '转派', delegate: '授权代办', revoke: '撤销代办', complete: '完成', claim: '认领' };
+const voteRoles = { operations: '运营', finance: '财务' };
+const decisionStates = { 'awaiting-votes': '待双签', queued: '待连接器执行', 'needs-check': '待查单', executed: '已受理并办结', invalidated: '已被新版本替代' };
+const eventNames = { 'case-opened': '受理案件', 'case-stage': '阶段变更', 'case-executed': '外部回执已登记', 'case-vote': '部门签核',
+  'case-evidence-stored': '登记证据', 'case-reopened': '重开案件', 'case-escalated': '逾期督办',
+  ...Object.fromEntries(Object.entries(assignmentActions).map(([operation, label]) => ['case-assignment-' + operation, label + '任务'])) };
 const evidenceExamples = {
   'customer-summary': ['workspace', 'issue_code', { issue_code: 'delivery' }],
   order: ['workspace', 'status', { status: 'delivered' }],
@@ -23,12 +28,19 @@ const exampleCaseTemplate = {
 };
 let activeCase;
 let caseQuery = 0;
+let caseListQuery = 0;
 let caseIntakeEnabled;
+let pendingVote;
+let voteSource;
 
 function resetCases() {
   activeCase = undefined;
   caseIntakeEnabled = undefined;
   caseQuery++;
+  caseListQuery++;
+  pendingVote = voteSource = undefined;
+  if (el('case-vote').open) el('case-vote').close();
+  el('case-vote-facts').replaceChildren();
   el('case-intake-policy').hidden = true;
   el('case-detail').hidden = el('case-export').hidden = el('case-metrics').hidden = true;
   el('case-list').replaceChildren();
@@ -72,7 +84,13 @@ function caseCard(title, detail = '') {
   return card;
 }
 
-const caseTime = (time) => time ? time.slice(0, 16) + ' UTC' : '';
+function caseTime(time, zone = activeCase?.template.calendar.zone || 'UTC') {
+  if (!time) return '';
+  const timestamp = new Date(time.replace(' ', 'T').replace(/\.(\d{3})\d+/, '.$1') + (/(Z|[+-]\d\d:\d\d)$/.test(time) ? '' : 'Z'));
+  return Number.isNaN(timestamp.valueOf()) ? time : new Intl.DateTimeFormat('zh-CN', {
+    timeZone: zone, dateStyle: 'short', timeStyle: 'short',
+  }).format(timestamp) + ' ' + zone;
+}
 const fields = (text) => text.split(',').map((part) => part.trim()).filter(Boolean);
 const caseGroup = (task) => ['investigate', 'review-operations'].includes(task) ? 'operator' : 'approver';
 const caseMember = (task) => scope.role === caseGroup(task) && activeCase.template.people[task].includes(scope.actor);
@@ -80,31 +98,39 @@ const adminCase = () => scope.role === 'admin';
 
 async function listCases() {
   if (!can('operator', 'approver', 'author')) return;
+  const revision = ++caseListQuery;
   const query = new URLSearchParams({ limit: '50' });
   if (read('case-state')) query.set('state', read('case-state'));
   if (read('case-search')) query.set('search', read('case-search'));
   if (read('case-due')) query.set('due_before', utcTime(read('case-due')));
   if (el('case-mine').checked) query.set('mine', 'yes');
   const [records, templates] = await Promise.all([request('cases?' + query), request('case-types')]);
+  if (revision !== caseListQuery) return;
   el('case-types').replaceChildren(...templates.map((record) => new Option(record.case_type, record.case_type)));
   el('case-list').replaceChildren(...records.map((record) => {
-    const item = caseButton(record.subject, () => openCase(record.case_id));
+    const item = caseButton(record.subject, () => openCase(record.case_id, true));
     item.className = 'run-link';
+    item.dataset.case = record.case_id;
+    item.setAttribute('aria-current', String(record.case_id === activeCase?.case_id));
     item.append(caseText('span', [stages[record.state] || record.state, '轮次 ' + record.case_round,
-      record.escalated ? '已督办' : '', caseTime(record.deadline)].filter(Boolean).join(' · ')));
+      record.escalated ? '已督办' : '', caseTime(record.deadline, 'UTC')].filter(Boolean).join(' · ')));
     item.append(caseText('span', record.case_id));
     return item;
   }));
   if (!records.length) el('case-list').append(caseText('p', '当前筛选条件下没有案件。'));
 }
 
-async function openCase(id) {
+async function openCase(id, focus = false) {
   const query = ++caseQuery;
   const path = 'cases/' + id;
   const [record, evidence, proposals, decisions, events] = await Promise.all(
     [path, path + '/evidence', path + '/assistant', path + '/decisions', path + '/timeline'].map((route) => request(route)));
   if (query !== caseQuery) return;
   activeCase = record;
+  const url = new URL(location.href);
+  url.searchParams.set('case', id);
+  history.replaceState(null, '', url);
+  for (const entry of el('case-list').querySelectorAll('[data-case]')) entry.setAttribute('aria-current', String(entry.dataset.case === id));
   el('case-detail').hidden = el('case-export').hidden = false;
   display('case-title', record.subject);
   display('case-caption', ['外部单号 ' + record.external_ref, record.source, record.case_id].join(' · '));
@@ -125,22 +151,33 @@ async function openCase(id) {
   }
   el('case-assignments').replaceChildren(...record.assignments.map(assignmentCard));
   el('case-evidence').replaceChildren(...evidence.map(evidenceCard));
+  const currentEvidence = evidence.reduce((current, item) => !current || item.evidence_rev > current.evidence_rev ? item : current, null);
+  el('case-jumps').replaceChildren();
+  if (record.assignments.some(task => task.case_round === record.case_round && task.state !== 'complete' &&
+      (task.assignee === scope.actor || task.delegate === scope.actor))) {
+    el('case-jumps').append(caseButton('定位我的待办', () => el('case-assignments').querySelector('[data-owned]')?.focus()));
+  }
+  if (currentEvidence) el('case-jumps').append(caseButton(`查看最新可见证据 v${currentEvidence.evidence_rev}`,
+    () => showCaseTarget('case-evidence-panel', 'evidence-' + currentEvidence.evidence_id)));
   el('case-suggestions').replaceChildren(...proposals.map((proposal) => assistantCard(proposal, assistantOpen)));
   el('case-decisions').replaceChildren(...decisions.map(decisionCard));
   el('case-links').replaceChildren(...record.runs.map((run) => caseCard(run.flow + ' v' + run.graph_revision + ' · ' + run.state,
     run.run + ' · ' + run.actor + ' · ' + caseTime(run.linked_at))));
-  el('case-events').replaceChildren(...events.map((event) => {
-    const card = caseCard(event.action, event.actor + ' · ' + caseTime(event.happened_at));
-    card.append(caseText('small', JSON.stringify(event.detail)));
-    return card;
-  }));
+  const eventCards = events.map(timelineCard);
+  el('case-events').replaceChildren(...eventCards);
+  if (focus) el('case-title').focus();
 }
 
 function assignmentCard(task) {
   const card = caseCard(taskNames[task.task_role] + ' · 第 ' + task.case_round + ' 轮',
     [task.assignee || '未分派', task.state, caseTime(task.due_at), '租约 ' + task.lease_rev].join(' · '));
+  card.dataset.assignment = task.assignment_id;
+  if (task.case_round === activeCase.case_round && task.state !== 'complete' && [task.assignee, task.delegate].includes(scope.actor)) {
+    card.tabIndex = -1;
+    card.dataset.owned = '';
+  }
   if (task.delegate) card.append(caseText('small', '代办 ' + task.delegate + ' · ' + caseTime(task.delegated_until)));
-  if (task.handoff) card.append(caseText('small', task.handoff));
+  if (task.handoff) card.append(caseText('small', '办理说明 · ' + task.handoff));
   if (task.case_round !== activeCase.case_round || task.state === 'complete' || !taskStages[task.task_role].includes(activeCase.state)) return card;
   const available = [];
   if (caseMember(task.task_role) && !task.assignee) available.push('claim');
@@ -188,27 +225,62 @@ function assignmentForm(task, operations) {
 
 function evidenceCard(record) {
   const card = caseCard(record.kind + ' · 证据 ' + record.evidence_rev,
-    [record.source, record.verified ? '已核实' : '待核实', record.actor].join(' · '));
+    [record.source, record.verified ? '已核实' : '待核实', record.actor, caseTime(record.captured_at)].filter(Boolean).join(' · '));
   card.id = 'evidence-' + record.evidence_id;
   card.tabIndex = -1;
-  card.append(caseText('small', '助手可读字段 ' + (record.allowed_fields.join('、') || '无')));
+  card.append(caseText('small', '可见范围 ' + ({workspace: '工作区', investigation: '调查组', finance: '财务组'}[record.visibility] || record.visibility)),
+    caseText('small', '助手可读字段 ' + (record.allowed_fields.join('、') || '无')));
   const detail = document.createElement('details');
   detail.append(caseText('summary', '查看材料'), caseText('pre', JSON.stringify(record.payload, null, 2)));
   card.append(detail);
   return card;
 }
 
+function showCaseTarget(panel, id) {
+  const target = el(id);
+  if (!target) return;
+  el(panel).open = true;
+  target.querySelector('details')?.setAttribute('open', '');
+  target.focus();
+  target.scrollIntoView({block: 'nearest'});
+}
+
+function caseFacts(target, facts) {
+  target.replaceChildren();
+  for (const [label, value] of facts) {
+    if (value === null || value === undefined || value === '') continue;
+    target.append(caseText('dt', label), caseText('dd', value));
+  }
+  return target;
+}
+
+function timelineCard(event) {
+  const detail = event.detail;
+  const phase = detail.to && (stages[detail.to] || detail.to);
+  const card = caseCard((eventNames[event.action] || event.action) + (phase ? ' · ' + phase : ''), event.actor + ' · ' + caseTime(event.happened_at));
+  if (detail.restricted) {
+    card.append(caseText('small', '该事件详情受权限限制'));
+  } else {
+    if (detail.case_round) card.append(caseText('small', '轮次 ' + detail.case_round));
+    if (event.action === 'case-assignment-transfer') card.append(caseText('p', `接手人 ${detail.assignee} · ${detail.handoff}`));
+    if (detail.receipt_id) card.append(caseText('code', detail.receipt_id));
+    if (detail.decision_id) card.append(caseButton('查看关联决定', () => showCaseTarget('case-decision-panel', 'decision-' + detail.decision_id)));
+    if (detail.evidence_id) card.append(caseButton('查看该版证据', () => showCaseTarget('case-evidence-panel', 'evidence-' + detail.evidence_id)));
+    const raw = document.createElement('details');
+    raw.append(caseText('summary', '事件字段'), caseText('pre', JSON.stringify(detail, null, 2)));
+    card.append(raw);
+  }
+  return card;
+}
+
 function assistantCard(proposal, canEdit) {
-  const card = caseCard(assistantNames[proposal.assistant_role] + ' · ' + proposal.state,
-    [proposal.suggestion?.label, proposal.suggestion?.reason, proposal.actor, proposal.usage?.model].filter(Boolean).join(' · '));
+  const card = caseCard(assistantNames[proposal.assistant_role] + ' · ' + (proposal.based_on ? '人工修订' : '助手建议') + ' · ' + proposal.state,
+    [proposal.suggestion?.label, proposal.suggestion?.reason, proposal.actor, proposal.usage?.model, caseTime(proposal.created_at)].filter(Boolean).join(' · '));
   card.append(caseText('small', proposal.proposal_id));
   if (proposal.based_on) card.append(caseText('small', '原意见 ' + proposal.based_on));
   if (proposal.suggestion?.note) card.append(caseText('p', proposal.suggestion.note));
   for (const citation of proposal.suggestion?.citations ?? []) {
-    const link = caseText('a', citation.kind + ' · ' + citation.source);
-    link.href = '#evidence-' + citation.evidence_id;
-    link.addEventListener('click', () => { el('case-evidence-panel').open = true; });
-    card.append(link);
+    card.append(caseButton(citation.kind + ' · ' + citation.source, () => showCaseTarget('case-evidence-panel', 'evidence-' + citation.evidence_id)));
   }
   if (canEdit && proposal.evidence_rev === activeCase.evidence_rev && ['ready', 'needs-human'].includes(proposal.state)
       && (adminCase() || assistantGroups[proposal.assistant_role].some(caseMember))) {
@@ -230,27 +302,52 @@ function assistantCard(proposal, canEdit) {
 
 function decisionCard(decision) {
   const args = decision.operational_args;
-  const card = caseCard([args.kind === 'refund' ? '演示退款' : '结案', decision.state, '第 ' + decision.case_round + ' 轮'].join(' · '),
-    args.kind === 'refund' ? args.amount_minor + ' 最小货币单位 · ' + args.payee : '');
-  card.append(caseText('small', '决定 ' + decision.decision_id + ' · 证据 ' + decision.evidence_rev));
-  card.append(caseText('small', '参数 ' + decision.args_hash));
+  const card = caseCard([args.kind === 'refund' ? '演示退款' : '结案', decisionStates[decision.state] || decision.state, '第 ' + decision.case_round + ' 轮'].join(' · '));
+  card.id = 'decision-' + decision.decision_id;
+  card.tabIndex = -1;
+  card.dataset.state = decision.state;
+  const facts = caseText('dl', '');
+  facts.className = 'case-facts';
+  card.append(caseFacts(facts, [
+    ['决定编号', decision.decision_id], ['参数摘要', decision.args_hash], ['绑定证据', `v${decision.evidence_rev}`],
+    ['收款方', args.payee], ['金额', args.amount_minor === undefined ? '' : `${args.amount_minor} 最小货币单位`],
+    ['签核截止', caseTime(decision.expires_at)], ['签核进度', `${decision.votes.length} / ${decision.required_votes}`],
+    ['外部回执', decision.receipt_id], ['外部受理时间', caseTime(decision.accepted_at)],
+  ]));
   if (decision.suggestion?.reason) card.append(caseText('p', decision.suggestion.reason));
   if (decision.failure) card.append(caseText('small', '原因 ' + decision.failure));
-  if (decision.receipt_id) card.append(caseText('small', '回执 ' + decision.receipt_id));
   if (decision.retryable && (adminCase() || caseMember('review-finance'))) {
     card.append(caseButton('核对受理回执', () => mutateCase('decisions/' + decision.decision_id + '/reconcile', {})));
   }
-  for (const vote of decision.votes) card.append(caseText('small', [vote.approval_role, vote.actor, caseTime(vote.signed_at)].join(' · ')));
+  for (const vote of decision.votes) {
+    const detail = document.createElement('details');
+    detail.append(caseText('summary', `${voteRoles[vote.approval_role]} · ${vote.actor} · ${caseTime(vote.signed_at)}`),
+      caseFacts(caseText('dl', ''), [['签核绑定证据', `v${vote.evidence_rev}`], ['签核绑定参数', vote.args_hash]]));
+    card.append(detail);
+  }
   for (const role of ['operations', 'finance']) {
     if (decision.state !== 'awaiting-votes' || !caseMember('review-' + role) ||
         decision.votes.some((vote) => vote.actor === scope.actor || vote.approval_role === role)) continue;
-    card.append(caseButton(role === 'finance' ? '以财务身份批准' : '以运营身份批准', async () => {
-      const receipt = await mutateCase('decisions', { proposal_id: decision.proposal_id, evidence_rev: decision.evidence_rev,
-        args_hash: decision.args_hash, approval_role: role });
-      msg(receipt.dispatch_state === 'queued' ? '两份批准已生效，正在等待执行回执。' : '已签核，等待另一部门批准。');
-    }));
+    const approve = caseButton('以' + voteRoles[role] + '身份批准', () => reviewCaseVote(decision, role, approve));
+    card.append(approve);
   }
   return card;
+}
+
+function reviewCaseVote(decision, role, source) {
+  if (el('case-vote').open) return;
+  const args = decision.operational_args;
+  pendingVote = {decision, role, caseID: activeCase.case_id};
+  voteSource = source;
+  el('case-vote-error').hidden = true;
+  caseFacts(el('case-vote-facts'), [
+    ['案件', activeCase.subject], ['决定编号', decision.decision_id], ['代表部门', voteRoles[role]],
+    ['绑定证据', `v${decision.evidence_rev}`], ['参数摘要', decision.args_hash],
+    ['收款方', args.payee], ['金额', args.amount_minor === undefined ? '' : `${args.amount_minor} 最小货币单位`],
+    ['后果', args.kind === 'refund' ? '双签后将按本页参数发送演示退款请求' : '双签后将提交结案请求'],
+  ]);
+  el('case-vote').showModal();
+  el('case-vote-title').focus();
 }
 
 function setEvidenceExample() {
@@ -263,11 +360,11 @@ function setEvidenceExample() {
 async function mutateCase(section, data) {
   const id = activeCase.case_id;
   const result = await request('cases/' + id + '/' + section, { revision: activeCase.revision, ...data }, crypto.randomUUID());
-  await Promise.all([openCase(id), listCases()]);
+  if (activeCase?.case_id === id) await Promise.all([openCase(id), listCases()]);
   return result;
 }
 
-action('cases-tab', 'click', async () => {
+async function enterCases() {
   switchTab('cases');
   el('case-queue-panel').hidden = !can('operator', 'approver', 'author');
   el('case-intake-panel').hidden = !can('operator', 'trigger');
@@ -278,6 +375,47 @@ action('cases-tab', 'click', async () => {
     el('template-case-json').value = JSON.stringify(template, null, 2);
   }
   await listCases();
+  const caseID = new URL(location.href).searchParams.get('case');
+  if (!activeCase && /^[a-f0-9]{32}$/.test(caseID || '') && can('operator', 'approver', 'author')) {
+    try { await openCase(caseID); }
+    catch (error) {
+      if (error.status !== 403 && error.status !== 404) throw error;
+      msg('当前凭据无法读取链接中的案件。', true);
+    }
+  }
+}
+
+action('cases-tab', 'click', enterCases);
+action('case-vote-cancel', 'click', () => el('case-vote').close());
+el('case-vote').addEventListener('close', () => {
+  if (el('case-vote').open) return;
+  const source = voteSource;
+  pendingVote = voteSource = undefined;
+  el('case-vote-facts').replaceChildren();
+  if (source?.isConnected) source.focus();
+});
+onCaseControl(el('case-vote-form'), 'submit', async () => {
+  const review = pendingVote;
+  if (!review || activeCase?.case_id !== review.caseID) return;
+  const {decision, role} = review;
+  try {
+    const receipt = await mutateCase('decisions', { proposal_id: decision.proposal_id, evidence_rev: decision.evidence_rev,
+      args_hash: decision.args_hash, approval_role: role });
+    if (pendingVote !== review) return;
+    el('case-vote').close();
+    el('decision-' + decision.decision_id)?.focus();
+    msg(receipt.dispatch_state === 'queued' ? '两份批准已生效，正在等待执行回执。' : '已签核，等待另一部门批准。');
+  } catch (error) {
+    if (pendingVote !== review) return;
+    if (error.status === 409) {
+      el('case-vote').close();
+      await openCase(review.caseID, true);
+      msg('决定已变更或超过签核期限。请核对当前参数后再签核。', true);
+      return;
+    }
+    el('case-vote-error').hidden = false;
+    display('case-vote-error', error.message);
+  }
 });
 action('case-filters', 'submit', listCases);
 action('case-refresh', 'click', async () => { await Promise.all([listCases(), activeCase ? openCase(activeCase.case_id) : null]); });

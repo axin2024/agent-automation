@@ -20,6 +20,34 @@ if (($argv[1] ?? '') === '--review') {
     echo Values::json($receipt);
     exit;
 }
+if (($argv[1] ?? '') === '--overnight-fixture') {
+    caseCheck($db->one('SELECT DATABASE() AS name')['name'] === 'automation_test', 'Use the disposable case database.');
+    $supervisor = $app->access->identify('Bearer ' . getenv('AUTOMATION_SMOKE_TOKEN'));
+    $deputy = $app->access->identify('Bearer ' . getenv('AUTOMATION_CASE_TOKEN_DEPUTY'));
+    $zone = new DateTimeZone('Asia/Shanghai');
+    $today = new DateTimeImmutable('today', $zone);
+    $clock = $today->modify('-1 day')->setTime(15, 0);
+    $db->exec('SET timestamp=' . $clock->getTimestamp());
+    $template = caseTemplate();
+    $template['escalation_recipient'] = $supervisor->actor;
+    $app->caseTemplates->publish($supervisor, 'overnight-returns', 0, $template);
+    $case = $app->cases->intake($supervisor, 'overnight-intake', ['case_type' => 'overnight-returns', 'source' => 'after-sales',
+        'external_ref' => 'overnight-fixture', 'customer_ref' => 'overnight-customer', 'subject' => 'Overnight order investigation'])['case_id'];
+    caseWriteTask($app, $deputy, $case, 'investigate', 'claim');
+    $prior = $app->cases->detail($supervisor, $case)['assignments'][0];
+    caseMaterial($app, $supervisor, $case, 'customer-summary', 'delivery');
+    $material = caseMaterial($app, $supervisor, $case, 'order', 'delivered');
+    caseMaterial($app, $supervisor, $case, 'payment-proof', 'captured');
+    $handoff = '核对签收照片中的外箱破损，补录签收方说明。';
+    $changed = caseWriteTask($app, $deputy, $case, 'investigate', 'transfer', ['actor' => 'investigator', 'handoff' => $handoff]);
+    $current = $app->cases->detail($supervisor, $case)['assignments'][0];
+    caseCheck($prior['due_at'] === $current['due_at'] && $current['assignee'] === 'investigator' &&
+        $current['assignment_id'] === $prior['assignment_id'] && $changed['lease_rev'] === $prior['lease_rev'] + 1,
+        'Transfer changes the owner and lease with the original due time.');
+    echo Values::json(['case_id' => $case, 'complete_handoff' => $handoff, 'evidence' => $material, 'task' => $current,
+        'prepared_date' => $clock->format('Y-m-d'), 'reopen_date' => $today->format('Y-m-d')]);
+    exit;
+}
 
 $db->migrate();
 $actors = caseCredentials($app, 'case-lifecycle');

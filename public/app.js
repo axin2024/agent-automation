@@ -428,8 +428,11 @@ action('login', 'submit', async () => {
   el('approval-queue').hidden = !can('operator', 'approver');
   el('review-batches').hidden = !can('approver');
   el('cases-tab').hidden = !can('author', 'operator', 'approver', 'trigger');
-  switchTab(!can('author'));
-  if (!can('author') && can('operator', 'approver')) await Promise.all([runs(true), approvalQueue(true)]);
+  if (new URL(location.href).searchParams.has('case') && can('operator', 'approver', 'author')) await enterCases();
+  else {
+    switchTab(!can('author'));
+    if (!can('author') && can('operator', 'approver')) await Promise.all([runs(true), approvalQueue(true)]);
+  }
   await refreshBatches();
 });
 action('design-tab', 'click', () => switchTab(false));

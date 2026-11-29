@@ -51,7 +51,7 @@ try {
     if ($env:AUTOMATION_TEST_CASE_BROWSER_REPORT) {
         $caseEnvironment = @{}
         try {
-            foreach ($pair in @('investigator/operator','operations/operator','finance/approver','decision-owner/approver')) {
+            foreach ($pair in @('investigator/operator','deputy/operator','operations/operator','finance/approver','decision-owner/approver')) {
                 $actor, $role = $pair.Split('/')
                 $key = 'AUTOMATION_CASE_TOKEN_' + $actor.ToUpperInvariant().Replace('-','_')
                 $caseEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
@@ -59,6 +59,10 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'Case test credential provisioning failed.' }
                 [Environment]::SetEnvironmentVariable($key, ($provision | ConvertFrom-Json).token, 'Process')
             }
+            $caseEnvironment['AUTOMATION_CASE_OVERNIGHT'] = $env:AUTOMATION_CASE_OVERNIGHT
+            $overnight = & $Php @Extensions tests/cases.php --overnight-fixture
+            if ($LASTEXITCODE -ne 0) { throw 'Overnight case fixture failed.' }
+            $env:AUTOMATION_CASE_OVERNIGHT = $overnight
             node scripts/browser-cases.cjs $baseUrl $env:AUTOMATION_TEST_CASE_BROWSER_REPORT
             if ($LASTEXITCODE -ne 0) { throw 'Browser case scenario failed.' }
         } finally {
@@ -88,7 +92,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Restored data failed verification.' }
     if ($env:AUTOMATION_TEST_CASE_BROWSER_REPORT) {
         $caseResult = Get-Content -LiteralPath $env:AUTOMATION_TEST_CASE_BROWSER_REPORT -Raw | ConvertFrom-Json
-        & $Php @Extensions tests/caserestore.php $caseResult.case_id $caseResult.decision_id $caseResult.receipt_id
+        & $Php @Extensions tests/caserestore.php $caseResult.case_id $caseResult.decision_id $caseResult.receipt_id `
+            $caseResult.old_decision_id $caseResult.old_parameter_hash $caseResult.applied_parameter_hash
         if ($LASTEXITCODE -ne 0) { throw 'Restored case decision failed verification.' }
     }
     Write-Output $evidence

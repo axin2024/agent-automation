@@ -14,8 +14,14 @@ $app = new Application($db);
 $scope = $app->access->identify('Bearer ' . getenv('AUTOMATION_SMOKE_TOKEN'));
 $case = $app->cases->detail($scope, $argv[1]);
 $decisions = $app->caseDecisions->list($scope, $argv[1]);
-caseCheck($case['state'] === 'closed' && count($decisions) === 1 && $decisions[0]['decision_id'] === $argv[2] &&
-    $decisions[0]['receipt_id'] === $argv[3] && count($decisions[0]['votes']) === 2 && !$app->caseDispatch->pump(),
+$byID = array_column($decisions, null, 'decision_id');
+$applied = $byID[$argv[2]] ?? [];
+$old = $byID[$argv[4]] ?? [];
+caseCheck($case['state'] === 'closed' && count($decisions) === 2 && ($applied['state'] ?? '') === 'executed' &&
+    $applied['receipt_id'] === $argv[3] && $applied['args_hash'] === $argv[6] &&
+    array_column($applied['votes'], 'args_hash') === [$argv[6], $argv[6]] && ($old['state'] ?? '') === 'invalidated' &&
+    $old['receipt_id'] === null && $old['args_hash'] === $argv[5] && array_column($old['votes'], 'args_hash') === [$argv[5]] &&
+    !$app->caseDispatch->pump(),
     'Case decision, signatures and receipt survive independent restore.');
-echo Values::json(['case_restore' => 'passed', 'case_id' => $case['case_id'], 'receipt_id' => $decisions[0]['receipt_id'],
-    'votes' => count($decisions[0]['votes']), 'new_dispatches' => 0, 'state' => $case['state']]), PHP_EOL;
+echo Values::json(['case_restore' => 'passed', 'case_id' => $case['case_id'], 'receipt_id' => $applied['receipt_id'],
+    'votes' => count($applied['votes']), 'invalidated_votes' => count($old['votes']), 'new_dispatches' => 0, 'state' => $case['state']]), PHP_EOL;

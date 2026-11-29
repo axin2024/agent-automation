@@ -177,7 +177,7 @@
       <div class="case-grid">
         <div class="case-column">
           <section id="case-queue-panel" class="card">
-            <div class="title-row"><h2>案件待办</h2><button id="case-refresh" class="secondary">刷新</button></div>
+            <div class="title-row"><h2>我的案件</h2><button id="case-refresh" class="secondary">刷新</button></div>
             <form id="case-filters">
               <label>案件状态
                 <select id="case-state">
@@ -227,10 +227,11 @@
           </details>
         </div>
         <section class="card case-column">
-          <div class="title-row"><h2 id="case-title">案件详情</h2><button id="case-export" class="secondary" hidden>导出案件</button></div>
+          <div class="title-row"><h2 id="case-title" tabindex="-1">案件详情</h2><button id="case-export" class="secondary" hidden>导出案件</button></div>
           <p id="case-caption" class="muted">从待办列表打开一个案件。</p>
           <div id="case-detail" hidden>
             <div id="case-overview" class="case-overview"></div>
+            <div id="case-jumps" class="actions"></div>
             <h3>协作任务</h3>
             <div id="case-assignments" class="case-items"></div>
             <details id="case-evidence-panel" open>
@@ -259,7 +260,7 @@
               </div>
               <div id="case-suggestions" class="case-items"></div>
             </details>
-            <details open>
+            <details id="case-decision-panel" open>
               <summary>批准与执行</summary>
               <div id="case-decisions" class="case-items"></div>
               <form id="case-propose" hidden>
@@ -273,7 +274,7 @@
                 <button>提交待批准决定</button>
               </form>
             </details>
-            <details>
+            <details id="case-timeline-panel">
               <summary>时间线与历史关联</summary>
               <div id="case-links" class="case-items"></div>
               <div id="case-events" class="case-items"></div>
@@ -287,6 +288,15 @@
           </div>
         </section>
       </div>
+      <dialog id="case-vote" aria-labelledby="case-vote-title">
+        <h3 id="case-vote-title" tabindex="-1">核对本次签核</h3>
+        <dl id="case-vote-facts" class="case-facts"></dl>
+        <p id="case-vote-error" role="alert" hidden></p>
+        <form id="case-vote-form" class="actions">
+          <button id="case-vote-cancel" class="secondary" type="button">返回决定</button>
+          <button type="submit">确认签核</button>
+        </form>
+      </dialog>
     </section>
   </main>
 </body>

@@ -2,7 +2,74 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { dirname, join } = require('node:path');
 const { chromium } = require(process.env.AUTOMATION_TEST_PLAYWRIGHT || 'playwright');
+
+async function pressTabTo(page, control) {
+  await control.waitFor();
+  for (let index = 0; index < 100; index++) {
+    if (await control.evaluate(item => item === document.activeElement)) return;
+    await page.keyboard.press('Tab');
+  }
+  assert.fail('The expected action could not be reached by Tab.');
+}
+
+async function enter(page, control) {
+  await pressTabTo(page, control);
+  await page.keyboard.press('Enter');
+}
+
+async function resumeOvernight(browser, origin, output, investigator, deputy, expected) {
+  const observedDates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
+  assert.notEqual(expected.prepared_date, expected.reopen_date);
+  assert.equal(expected.reopen_date, observedDates.format(new Date()));
+  for (const width of [1260, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    try {
+      await page.goto(origin);
+      await pressTabTo(page, page.locator('#token'));
+      await page.keyboard.insertText(investigator);
+      await enter(page, page.getByRole('button', { name: '连接', exact: true }));
+      await page.locator('#who').filter({ hasText: 'investigator' }).waitFor();
+      await enter(page, page.locator('#cases-tab'));
+      await pressTabTo(page, page.getByRole('checkbox', { name: '仅我的待办' }));
+      await page.keyboard.press('Space');
+      const personalQueue = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === '/api/cases' && url.searchParams.get('mine') === 'yes';
+      });
+      await enter(page, page.getByRole('button', { name: '筛选案件', exact: true }));
+      assert.ok((await (await personalQueue).json()).some(item => item.case_id === expected.case_id));
+      const ticket = page.locator(`#case-list [data-case="${expected.case_id}"]`);
+      await enter(page, ticket);
+      await page.waitForFunction(() => document.activeElement.id === 'case-title');
+      const openTask = page.locator(`[data-owned][data-assignment="${expected.task.assignment_id}"]`);
+      await enter(page, page.getByRole('button', { name: '定位我的待办', exact: true }));
+      assert.equal(await openTask.evaluate(item => item === document.activeElement), true);
+      const taskSummary = await openTask.innerText();
+      assert.ok(taskSummary.includes(`租约 ${expected.task.lease_rev}`));
+      assert.ok(taskSummary.includes(expected.complete_handoff));
+      const evidenceButton = page.getByRole('button', { name: '查看最新可见证据 v2', exact: true });
+      await enter(page, evidenceButton);
+      const evidence = page.locator(`#evidence-${expected.evidence.evidence_id}`);
+      assert.equal(await evidence.evaluate(item => item === document.activeElement), true);
+      assert.match(await evidence.innerText(), /order · 证据 2/);
+      assert.equal(await page.locator('#case-evidence .case-item').count(), 2);
+      await enter(page, page.locator('#case-timeline-panel summary').first());
+      await page.getByText('接手人 investigator · ' + expected.complete_handoff, { exact: true }).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.screenshot({ path: join(dirname(output), `overnight-case-${width}.png`), fullPage: true });
+      const oldQueue = await page.request.get(origin + '/api/cases?mine=yes', { headers: { Authorization: `Bearer ${deputy}` } });
+      assert.equal(oldQueue.status(), 200);
+      assert.ok(!(await oldQueue.json()).some(item => item.case_id === expected.case_id));
+    } finally {
+      await page.context().close();
+    }
+  }
+  return { case_id: expected.case_id, prepared_date: expected.prepared_date, reopen_date: expected.reopen_date,
+    assignment_id: expected.task.assignment_id, lease_rev: expected.task.lease_rev, original_deadline: expected.task.due_at,
+    visible_evidence_id: expected.evidence.evidence_id, visible_evidence_rev: expected.evidence.evidence_rev };
+}
 
 async function main() {
   const [, , origin, output] = process.argv;
@@ -19,6 +86,9 @@ async function main() {
     headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
   });
   try {
+    const overnightFixture = JSON.parse(process.env.AUTOMATION_CASE_OVERNIGHT || 'null');
+    const overnight = overnightFixture ? await resumeOvernight(browser, origin, output,
+      profiles.investigator, process.env.AUTOMATION_CASE_TOKEN_DEPUTY, overnightFixture) : null;
     const page = await browser.newPage({ viewport: { width: 1260, height: 900 }, acceptDownloads: true });
     const errors = [];
     const failures = [];
@@ -60,7 +130,7 @@ async function main() {
       order: 'ORD-4001', subject: 'Package arrived damaged' })) await page.locator('#case-' + field).fill(value);
     await page.getByRole('button', { name: '受理', exact: true }).click();
     await waitForText('#case-title', 'Package arrived damaged');
-    const caseID = (await api('cases'))[0].case_id;
+    const caseID = (await api('cases')).find(item => item.external_ref === 'browser-returns-1').case_id;
     for (const [index, kind] of ['customer-summary', 'order', 'payment-proof'].entries()) {
       await page.locator('#case-evidence-kind').selectOption(kind);
       await page.locator('#case-evidence-verified').check();
@@ -71,6 +141,16 @@ async function main() {
     assert.equal(await page.locator('#case-evidence .case-item').count(), 2);
     await task('investigate', 'claim');
     await page.getByLabel('调查操作', { exact: true }).locator('option[value="complete"]').waitFor({ state: 'attached' });
+    const reopenURL = page.url();
+    assert.equal(new URL(reopenURL).searchParams.get('case'), caseID);
+    await page.reload();
+    await page.locator('#token').fill(profiles.investigator);
+    await page.getByRole('button', {name: '连接', exact: true}).press('Enter');
+    await waitForText('#case-title', 'Package arrived damaged');
+    await page.getByRole('button', {name: '定位我的待办'}).press('Enter');
+    assert.equal(await page.locator('[data-owned]').evaluate(item => item === document.activeElement), true);
+    await page.getByRole('button', {name: '查看最新可见证据 v2'}).press('Enter');
+    assert.match(await page.evaluate(() => document.activeElement.textContent), /order · 证据 2/);
     await task('investigate', 'complete');
     await waitForText('#case-overview', '部门复核');
     await login('operations', caseID);
@@ -90,11 +170,44 @@ async function main() {
     await page.locator('#case-reason').fill('The damage was documented and the payment was verified.');
     await page.getByRole('button', { name: '提交待批准决定' }).click();
     await waitForText('#case-overview', '待批准');
+    const [original] = await api('cases/' + caseID + '/decisions');
     await login('operations', caseID);
-    await page.getByRole('button', { name: '以运营身份批准' }).click();
+    await page.getByRole('button', { name: '以运营身份批准' }).press('Enter');
+    await waitForText('#case-vote-facts', original.args_hash);
+    await page.getByRole('button', {name: '确认签核'}).press('Enter');
     await waitForText('#message', '等待另一部门批准');
     await login('finance', caseID);
-    await page.getByRole('button', { name: '以财务身份批准' }).click();
+    await page.getByRole('button', { name: '以财务身份批准' }).press('Enter');
+    await waitForText('#case-vote-facts', original.args_hash);
+    const currentCase = await api('cases/' + caseID);
+    const revised = await page.request.post(`${origin}/api/cases/${caseID}/propose`, {
+      headers: {Authorization: `Bearer ${profiles['decision-owner']}`, 'Idempotency-Key': 'browser-revised-parameters'},
+      data: {revision: currentCase.revision, kind: 'refund', amount_minor: 12500, payee: 'demo-alternate', reason: 'The updated payment evidence identifies another destination.'},
+    });
+    assert.equal(revised.status(), 201, await revised.text());
+    const replacement = await revised.json();
+    assert.notEqual(original.args_hash, replacement.args_hash);
+    const [stale] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith(`/cases/${caseID}/decisions`) && response.request().method() === 'POST'),
+      page.getByRole('button', {name: '确认签核'}).press('Enter'),
+    ]);
+    assert.equal(stale.status(), 409);
+    await waitForText('#message', '请核对当前参数');
+    const previous = page.locator('#decision-' + original.decision_id);
+    await previous.getByText('已被新版本替代', {exact: false}).waitFor();
+    await previous.locator('summary').press('Enter');
+    await previous.getByText('签核绑定参数', {exact: true}).waitFor();
+    assert.equal(await previous.getByText(original.args_hash, {exact: true}).count(), 2);
+    await login('operations', caseID);
+    await page.getByRole('button', { name: '以运营身份批准' }).press('Enter');
+    await waitForText('#case-vote-facts', replacement.args_hash);
+    await waitForText('#case-vote-facts', 'demo-alternate');
+    await page.getByRole('button', {name: '确认签核'}).press('Enter');
+    await waitForText('#message', '等待另一部门批准');
+    await login('finance', caseID);
+    await page.getByRole('button', { name: '以财务身份批准' }).press('Enter');
+    await waitForText('#case-vote-facts', replacement.args_hash);
+    await page.getByRole('button', {name: '确认签核'}).press('Enter');
     await waitForText('#message', '两份批准已生效');
     let decision;
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -104,25 +217,34 @@ async function main() {
     }
     assert.ok(decision.receipt_id);
     assert.equal(decision.state, 'executed');
-    assert.equal(decision.outcome.amount_minor, 10000);
+    assert.equal(decision.outcome.amount_minor, 12500);
     assert.equal(decision.votes.length, 2);
+    assert.ok(decision.votes.every(vote => vote.args_hash === replacement.args_hash));
     await page.setViewportSize({ width: 390, height: 844 });
     await login('fixture-admin', caseID);
     await waitForText('#case-overview', '已办结');
     await waitForText('#case-decisions', decision.receipt_id);
+    await page.locator('#case-timeline-panel summary').first().click();
+    const closed = page.locator('#case-events .case-item').filter({hasText: decision.receipt_id});
+    await closed.getByRole('button', {name: '查看关联决定'}).click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'decision-' + decision.decision_id);
     const dimensions = await page.evaluate(() => ({ viewport: innerWidth, width: document.documentElement.scrollWidth }));
     assert.ok(dimensions.width <= dimensions.viewport, JSON.stringify(dimensions));
+    await page.setViewportSize({width: 320, height: 760});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#case-export').click()]);
     const snapshot = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
     assert.equal(snapshot.case.case_id, caseID);
     assert.equal(snapshot.decisions[0].receipt_id, decision.receipt_id);
     assert.equal(snapshot.timeline.filter((event) => event.action === 'case-executed').length, 1);
     assert.deepEqual(errors, []);
-    assert.deepEqual(failures, []);
+    assert.deepEqual(failures, [[409, `${origin}/api/cases/${caseID}/decisions`]]);
     fs.writeFileSync(output, JSON.stringify({ browser: browser.version(), mobile_css_width: dimensions.viewport, browser_errors: errors,
       token_roles: Object.keys(profiles), case_id: caseID, evidence_count: snapshot.evidence.length, decision_id: decision.decision_id,
       receipt_id: decision.receipt_id, amount_minor: decision.outcome.amount_minor, signatures: decision.votes.length,
-      final_state: snapshot.case.state, timeline_events: snapshot.timeline.length, export_verified: true }, null, 2) + '\n');
+      final_state: snapshot.case.state, timeline_events: snapshot.timeline.length, export_verified: true,
+      stale_signoff_http: stale.status(), old_decision_id: original.decision_id, old_parameter_hash: original.args_hash, applied_parameter_hash: replacement.args_hash,
+      mobile_widths: [390, 320], reopened_from_case_link: true, overnight }, null, 2) + '\n');
   } finally {
     await browser.close();
   }
