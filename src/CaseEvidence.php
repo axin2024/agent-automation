@@ -16,6 +16,11 @@ final class CaseEvidence
         'investigate' => ['customer-summary', 'order'],
         'recommend' => ['order', 'payment-proof'],
     ];
+    private const ASSISTANT_VISIBILITY = [
+        'classify' => ['workspace'],
+        'investigate' => ['workspace', 'investigation'],
+        'recommend' => ['workspace', 'finance'],
+    ];
 
     public function __construct(private CaseStore $store)
     {
@@ -106,6 +111,10 @@ final class CaseEvidence
             }
             $record['allowed_fields'] = Values::decode($record['allowed_fields']);
             $record['payload'] = Values::decode($record['payload']);
+            $record['assistant_fields'] = [];
+            foreach (array_keys(self::VISIBLE_KINDS) as $assistant) {
+                $record['assistant_fields'][$assistant] = array_keys(self::assistantFields($record, $assistant));
+            }
             $visible[] = $record;
         }
         return $visible;
@@ -113,19 +122,12 @@ final class CaseEvidence
 
     public function materials(Scope $scope, array $row, string $role): array
     {
-        $kinds = self::VISIBLE_KINDS[$role] ?? throw Problem::invalid('Unknown assistant role.');
-        $allowedVisibility = match ($role) {
-            'classify' => ['workspace'],
-            'investigate' => ['workspace', 'investigation'],
-            'recommend' => ['workspace', 'finance'],
-        };
+        if (!isset(self::VISIBLE_KINDS[$role])) {
+            throw Problem::invalid('Unknown assistant role.');
+        }
         $materials = [];
         foreach ($this->current($scope, $row) as $evidence) {
-            if (!$evidence['verified'] || !in_array($evidence['kind'], $kinds, true) ||
-                !in_array($evidence['visibility'], $allowedVisibility, true)) {
-                continue;
-            }
-            $fields = array_intersect_key($evidence['payload'], array_flip($evidence['allowed_fields']));
+            $fields = self::assistantFields($evidence, $role);
             if ($fields !== []) {
                 // The model sees a local alias, a type and enumerated fields. It receives no record identifiers or notes.
                 $materials['e' . (count($materials) + 1)] = ['evidence_id' => $evidence['evidence_id'],
@@ -133,6 +135,15 @@ final class CaseEvidence
             }
         }
         return $materials;
+    }
+
+    private static function assistantFields(array $evidence, string $role): array
+    {
+        if (!$evidence['verified'] || !in_array($evidence['kind'], self::VISIBLE_KINDS[$role], true) ||
+            !in_array($evidence['visibility'], self::ASSISTANT_VISIBILITY[$role], true)) {
+            return [];
+        }
+        return array_intersect_key($evidence['payload'], array_flip($evidence['allowed_fields']));
     }
 
     public function missing(Scope $scope, array $row): array

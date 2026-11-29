@@ -331,21 +331,39 @@ function evidenceCard(record) {
     [record.source, record.verified ? '已核实' : '待核实', record.actor, caseTime(record.captured_at)].filter(Boolean).join(' · '));
   card.id = 'evidence-' + record.evidence_id;
   card.tabIndex = -1;
-  card.append(caseText('small', '可见范围 ' + ({workspace: '工作区', investigation: '调查组', finance: '财务组'}[record.visibility] || record.visibility)),
-    caseText('small', '助手可读字段 ' + (record.allowed_fields.join('、') || '无')));
+  const humanGroup = {workspace: '有案件权限的工作区成员', investigation: '调查员、运营复核人', finance: '财务复核人、决策人'}[record.visibility];
+  card.append(caseText('small', '用途 ' + (templateEvidenceLabels[record.kind] || record.kind)),
+    caseText('small', '可见范围 ' + humanGroup), caseText('small', '授权字段 ' + (record.allowed_fields.join('、') || '无')));
+  const {fragment, source_ref: reference, ...facts} = record.payload;
   const detail = document.createElement('details');
-  detail.append(caseText('summary', '查看材料'), caseText('pre', JSON.stringify(record.payload, null, 2)));
-  card.append(detail);
+  detail.append(caseText('summary', '查看材料'));
+  if (reference) detail.append(caseText('p', '来源位置 ' + reference));
+  if (fragment) {
+    const excerpt = caseText('blockquote', fragment);
+    excerpt.className = 'case-evidence-fragment';
+    excerpt.id = card.id + '-fragment';
+    excerpt.tabIndex = -1;
+    detail.append(excerpt);
+  }
+  detail.append(caseText('pre', JSON.stringify(facts, null, 2)));
+  const preview = document.createElement('details');
+  const fields = Object.keys(record.payload).sort().join('、');
+  preview.append(caseText('summary', '预览各角色可见字段'), caseFacts(caseText('dl', ''), [
+    ['案件管理员', fields], [humanGroup, fields],
+    ...Object.entries(record.assistant_fields ?? {}).map(([role, keys]) => [assistantNames[role] + '助手', keys.toSorted().join('、') || '无']),
+  ]));
+  card.append(detail, preview);
   return card;
 }
 
-function showCaseTarget(panel, id) {
+function showCaseTarget(panel, id, fragment = false) {
   const target = el(id);
   if (!target) return;
   el(panel).open = true;
   target.querySelector('details')?.setAttribute('open', '');
-  target.focus();
-  target.scrollIntoView({block: 'nearest'});
+  const destination = (fragment && target.querySelector('.case-evidence-fragment')) || target;
+  destination.focus();
+  destination.scrollIntoView({block: 'nearest'});
 }
 
 function caseFacts(target, facts) {
@@ -428,7 +446,7 @@ function assistantCard(proposal, canEdit, prior = false) {
   references.className = 'case-opinion-citations';
   references.append(caseText('small', citations.length ? '证据引用' : '无证据引用'));
   references.append(...citations.map(citation => caseButton(citationLabel(citation),
-    () => showCaseTarget('case-evidence-panel', 'evidence-' + citation.evidence_id))));
+    () => showCaseTarget('case-evidence-panel', 'evidence-' + citation.evidence_id, true))));
   card.append(references);
   if (canEdit && proposal.case_round === activeCase.case_round && proposal.evidence_rev === activeCase.evidence_rev
       && ['ready', 'needs-human'].includes(proposal.state)
@@ -506,7 +524,9 @@ function setEvidenceExample() {
   const [visibility, allowed, data] = evidenceExamples[read('case-evidence-kind')];
   el('case-evidence-visibility').value = visibility;
   el('case-evidence-fields').value = allowed;
-  el('case-evidence-data').value = JSON.stringify({ ...data, fragment: '', source_ref: '' }, null, 2);
+  el('case-evidence-data').value = JSON.stringify(data, null, 2);
+  el('case-evidence-reference').value = '';
+  el('case-evidence-fragment').value = '';
 }
 
 async function mutateCase(section, data) {
@@ -694,9 +714,14 @@ action('case-intake-policy', 'click', async () => {
 });
 action('case-evidence-kind', 'change', setEvidenceExample);
 action('case-evidence-form', 'submit', async () => {
+  const payload = JSON.parse(read('case-evidence-data'));
+  const reference = read('case-evidence-reference');
+  const fragment = read('case-evidence-fragment');
+  if (reference) payload.source_ref = reference;
+  if (fragment) payload.fragment = fragment;
   await mutateCase('evidence', { kind: read('case-evidence-kind'), visibility: read('case-evidence-visibility'),
     source: read('case-evidence-source'), verified: el('case-evidence-verified').checked,
-    allowed_fields: fields(read('case-evidence-fields')), payload: JSON.parse(read('case-evidence-data')) });
+    allowed_fields: fields(read('case-evidence-fields')), payload });
 });
 for (const button of el('case-assistant-buttons').querySelectorAll('button')) {
   button.id = 'assist-case-' + button.dataset.assistant;

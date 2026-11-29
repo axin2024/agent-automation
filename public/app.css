@@ -101,6 +101,8 @@ summary { cursor: pointer; color: var(--action); margin: 12px 0; }
 .case-item:target, .case-item:focus { outline: 2px solid var(--action); }
 .case-item p, .case-item small { color: var(--subtle); }
 .case-item a { color: var(--action); }
+.case-evidence-fragment { margin: 8px 0; padding: 8px 12px; border-inline-start: 3px solid var(--action); white-space: pre-wrap; }
+.case-evidence-fragment:focus { outline: 2px solid var(--action); }
 .case-item[data-state=invalidated] { border-inline-start: 4px solid #a27842; }
 .case-item[data-state=executed] { border-inline-start: 4px solid #43725d; }
 .case-facts { display: grid; grid-template-columns: minmax(6rem, auto) minmax(0, 1fr); gap: 5px 10px; margin: 9px 0; }

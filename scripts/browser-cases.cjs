@@ -38,8 +38,10 @@ async function resumeOvernight(browser, origin, output, investigator, deputy, ex
         const url = new URL(response.url());
         return url.pathname === '/api/cases' && url.searchParams.get('mine') === 'yes';
       });
-      await enter(page, page.getByRole('button', { name: '筛选案件', exact: true }));
+      const filter = page.getByRole('button', { name: '筛选案件', exact: true });
+      await enter(page, filter);
       assert.ok((await (await personalQueue).json()).some(item => item.case_id === expected.case_id));
+      await page.waitForFunction(() => !document.querySelector('#case-filters button[type=submit], #case-filters button:not([type])')?.disabled);
       const ticket = page.locator(`#case-list [data-case="${expected.case_id}"]`);
       await enter(page, ticket);
       await page.waitForFunction(() => document.activeElement.id === 'case-title');
@@ -94,8 +96,8 @@ async function main() {
     const failures = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('response', (response) => { if (response.status() >= 400) failures.push([response.status(), response.url()]); });
-    const api = async (path) => {
-      const request = await page.request.get(origin + '/api/' + path, { headers: { Authorization: 'Bearer ' + profiles['fixture-admin'] } });
+    const api = async (path, actor = 'fixture-admin') => {
+      const request = await page.request.get(origin + '/api/' + path, { headers: { Authorization: 'Bearer ' + profiles[actor] } });
       assert.equal(request.status(), 200);
       return request.json();
     };
@@ -178,12 +180,15 @@ async function main() {
     await page.getByRole('button', { name: '受理', exact: true }).click();
     await waitForText('#case-title', 'Package arrived damaged');
     const caseID = (await api('cases')).find(item => item.external_ref === 'browser-returns-1').case_id;
+    const paymentPassage = '入账回执 7，已捕获 210.00。\n批准前请核对原付款方。';
     for (const [index, kind] of ['customer-summary', 'order', 'payment-proof'].entries()) {
       await page.locator('#case-evidence-kind').selectOption(kind);
       if (kind === 'payment-proof') {
         const evidenceData = page.locator('#case-evidence-data');
         const data = JSON.parse(await evidenceData.inputValue());
         await evidenceData.fill(JSON.stringify({...data, ceiling_minor: 21000}));
+        await page.getByLabel('来源位置').fill('模拟账单，第 3 页，第 2 段');
+        await page.getByLabel('原始段落').fill(paymentPassage);
       }
       await page.locator('#case-evidence-verified').check();
       await page.getByRole('button', { name: '登记证据' }).click();
@@ -191,6 +196,7 @@ async function main() {
     }
     await login('investigator', caseID);
     assert.equal(await page.locator('#case-evidence .case-item').count(), 2);
+    assert.equal((await api(`cases/${caseID}/evidence`, 'investigator')).some(record => record.kind === 'payment-proof'), false);
     await task('investigate', 'claim');
     await page.getByLabel('调查操作', { exact: true }).locator('option[value="complete"]').waitFor({ state: 'attached' });
     const reopenURL = page.url();
@@ -261,7 +267,18 @@ async function main() {
       assert.equal(originalRect.top === revisedRect.top, width > 800);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await oldCitation.press('Enter');
-      assert.equal(await page.evaluate(() => document.activeElement.id), 'evidence-' + originalSuggestion.citations[1].evidence_id);
+      const evidenceId = 'evidence-' + originalSuggestion.citations[1].evidence_id;
+      const evidence = page.locator('#'+evidenceId);
+      assert.equal(await page.evaluate(() => document.activeElement.id), evidenceId + '-fragment');
+      assert.equal(await evidence.locator('blockquote').textContent(), paymentPassage);
+      await evidence.getByText('来源位置 模拟账单，第 3 页，第 2 段', {exact: true}).waitFor();
+      const preview = evidence.locator('details').filter({has: page.getByText('预览各角色可见字段', {exact: true})});
+      const summary = preview.getByText('预览各角色可见字段', {exact: true});
+      if (await preview.getAttribute('open') === null) await summary.press('Enter');
+      const humanFields = 'ceiling_minor、fragment、payees、source_ref、status';
+      assert.deepEqual(await preview.locator('dt, dd').allTextContents(), ['案件管理员', humanFields,
+        '财务复核人、决策人', humanFields, '案件分类助手', '无', '调查摘要助手', '无', '拟办意见助手', 'ceiling_minor、status']);
+      await evidence.screenshot({path: join(dirname(output), `case-evidence-source-${width}.png`)});
       await recommendations.screenshot({path: join(dirname(output), `case-opinion-diff-${width}.png`)});
       opinionWidths.push(width);
     }
