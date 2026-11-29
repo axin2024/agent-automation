@@ -239,6 +239,22 @@ async function main() {
     assert.equal(snapshot.timeline.filter((event) => event.action === 'case-executed').length, 1);
     assert.deepEqual(errors, []);
     assert.deepEqual(failures, [[409, `${origin}/api/cases/${caseID}/decisions`]]);
+    if (process.env.V3_QA_DIR) {
+      const {join, dirname} = require('node:path');
+      const {checkWorkbench} = require(join(process.env.V3_QA_DIR, 'workbench-qa.cjs'));
+      await checkWorkbench(chromium, browser, {
+        project: 'agent-automation', target: reopenURL, output: join(dirname(output), 'workbench'),
+        executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+        content: '#case-title', control: '#case-export', expectedText: 'Package arrived damaged',
+        prepare: async guest => {
+          await guest.locator('#token').fill(profiles['fixture-admin']);
+          await guest.getByRole('button', {name: '连接', exact: true}).press('Enter');
+          await guest.locator('#case-title').filter({hasText: 'Package arrived damaged'}).scrollIntoViewIfNeeded();
+          await guest.locator('#case-decisions').getByText(decision.receipt_id, {exact: false}).first().waitFor();
+        },
+        milestones: ['navigation to saved case', 'administrator authentication', 'closed case title visible'],
+      });
+    }
     fs.writeFileSync(output, JSON.stringify({ browser: browser.version(), mobile_css_width: dimensions.viewport, browser_errors: errors,
       token_roles: Object.keys(profiles), case_id: caseID, evidence_count: snapshot.evidence.length, decision_id: decision.decision_id,
       receipt_id: decision.receipt_id, amount_minor: decision.outcome.amount_minor, signatures: decision.votes.length,
