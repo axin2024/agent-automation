@@ -120,7 +120,54 @@ async function main() {
 
     await page.goto(origin);
     await login('fixture-admin');
-    await page.locator('#case-template-panel summary').click();
+    await page.locator('#case-template-panel > summary').click();
+    const templateForm = page.locator('#case-template');
+    const templateResult = page.getByRole('region', { name: '模板核对结果', exact: true });
+    const investigation = templateForm.getByRole('group', { name: '调查', exact: true });
+    await templateForm.getByLabel('模板', { exact: true }).fill('returns-pickup');
+    await templateForm.getByLabel('受理来源（用逗号分隔）').fill('after-sales, pickup');
+    await templateForm.getByRole('checkbox', { name: '订单记录' }).uncheck();
+    await investigation.getByLabel('所需角色账号（用逗号分隔）').fill('investigator, deputy');
+    await investigation.getByLabel('时限（工作分钟）').fill('75');
+    const sample = templateForm.getByLabel('预演来源');
+    for (const width of [1260, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await sample.fill('email');
+      await page.locator('#case-template-preview').press('Enter');
+      await templateResult.getByText('email · 来源不匹配', { exact: true }).waitFor();
+      await sample.fill('pickup');
+      await page.locator('#case-template-preview').press('Enter');
+      await templateResult.getByText('pickup · 匹配受理来源', { exact: true }).waitFor();
+      await templateResult.getByText('客户诉求摘要、付款凭据', { exact: true }).waitFor();
+      await templateResult.getByText('deputy、investigator · 75 工作分钟', { exact: true }).waitFor();
+      await page.waitForFunction(() => document.activeElement.id === 'template-case-result');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await templateResult.screenshot({ path: join(dirname(output), `case-template-preview-${width}.png`) });
+    }
+    await templateForm.getByRole('button', { name: '发布模板', exact: true }).press('Enter');
+    await templateResult.getByRole('heading', { name: 'returns-pickup · 已发布版本 1', exact: true }).waitFor();
+    const savedTemplate = await api('case-types/returns-pickup');
+    assert.deepEqual([savedTemplate.case_type_rev, savedTemplate.definition.sources, savedTemplate.definition.required_items,
+      savedTemplate.definition.people.investigate, savedTemplate.definition.sla_minutes.investigate],
+    [1, ['after-sales', 'pickup'], ['customer-summary', 'payment-proof'], ['deputy', 'investigator'], 75]);
+    assert.ok(!(await api('cases')).some(item => item.case_type === 'returns-pickup'));
+    await investigation.getByLabel('时限（工作分钟）').fill('15');
+    await page.locator('#case-template-open').press('Enter');
+    await templateResult.getByRole('heading', { name: 'returns-pickup · 版本 1', exact: true }).waitFor();
+    assert.equal(await investigation.getByLabel('时限（工作分钟）').inputValue(), '75');
+    await templateForm.getByText('JSON 编辑', { exact: true }).press('Enter');
+    await templateForm.getByRole('button', { name: '用表单生成 JSON' }).press('Enter');
+    const json = templateForm.getByLabel('模板 JSON');
+    const imported = JSON.parse(await json.inputValue());
+    imported.sla_minutes.investigate = 80;
+    await json.fill(JSON.stringify(imported));
+    await templateForm.getByRole('button', { name: '将 JSON 填入表单' }).press('Enter');
+    await templateResult.getByRole('heading', { name: '已将 JSON 填入表单', exact: true }).waitFor();
+    assert.equal(await investigation.getByLabel('时限（工作分钟）').inputValue(), '80');
+    assert.equal((await api('case-types/returns-pickup')).definition.sla_minutes.investigate, 75);
+    await page.setViewportSize({ width: 1260, height: 900 });
+    await login('fixture-admin');
+    await templateForm.waitFor();
     await page.locator('#case-template-preview').click();
     await waitForText('#message', '匹配受理来源');
     await page.getByRole('button', { name: '发布模板' }).click();

@@ -223,13 +223,44 @@
             <form id="case-template">
               <label>模板<input id="template-case-type" value="returns" required></label>
               <label>已有版本<input id="template-case-revision" type="number" min="0" value="0" required></label>
-              <label>阶段、人员、证据与工作日历<textarea id="template-case-json" rows="12" required spellcheck="false"></textarea></label>
+              <label>受理来源（用逗号分隔）<input id="template-case-sources" required></label>
+              <fieldset id="template-case-required">
+                <legend>必须提供的证据</legend>
+                <label class="inline"><input type="checkbox" value="customer-summary">客户诉求摘要</label>
+                <label class="inline"><input type="checkbox" value="order">订单记录</label>
+                <label class="inline"><input type="checkbox" value="payment-proof">付款凭据</label>
+              </fieldset>
+              <div id="template-case-stages"></div>
+              <details>
+                <summary>工作日历与执行设置</summary>
+                <label>业务时区<input id="template-case-zone" required></label>
+                <div class="actions">
+                  <label>工作开始（整点）<input id="template-case-opens" type="number" min="0" max="23" required></label>
+                  <label>工作结束（整点）<input id="template-case-closes" type="number" min="1" max="24" required></label>
+                </div>
+                <label>工作日（周一为 1，用逗号分隔）<input id="template-case-weekdays" required></label>
+                <label>节假日（YYYY-MM-DD，用逗号分隔）<input id="template-case-holidays"></label>
+                <label>督办接收人<input id="template-case-escalation" required></label>
+                <label>退款上限（货币最小单位）<input id="template-case-refund" type="number" min="0" max="100000000" required></label>
+                <label>关联工作流<input id="template-case-workflow"></label>
+                <label>工作流修订<input id="template-case-workflow-revision" type="number" min="1" max="2147483647"></label>
+              </details>
+              <details>
+                <summary>JSON 编辑</summary>
+                <label>模板 JSON<textarea id="template-case-json" rows="10" spellcheck="false"></textarea></label>
+                <div class="actions">
+                  <button id="template-case-copy" type="button" class="secondary">用表单生成 JSON</button>
+                  <button id="template-case-apply" type="button" class="secondary">将 JSON 填入表单</button>
+                </div>
+              </details>
+              <label>预演来源<input id="template-case-sample" value="after-sales" maxlength="64"></label>
               <div class="actions">
                 <button id="case-template-preview" type="button" class="secondary">预演</button>
                 <button id="case-template-open" type="button" class="secondary">读取最新</button>
                 <button>发布模板</button>
               </div>
             </form>
+            <section id="template-case-result" hidden tabindex="-1" aria-label="模板核对结果"></section>
             <div class="actions">
               <button id="case-metrics-load" class="secondary" type="button">查询督办指标</button>
               <button id="case-preflight" class="secondary" type="button">检查历史流程</button>

@@ -26,9 +26,12 @@ const exampleCaseTemplate = {
   refund_limit_minor: 25000,
   escalation_recipient: 'supervisor',
 };
+const templateEvidenceLabels = { 'customer-summary': '客户诉求摘要', order: '订单记录', 'payment-proof': '付款凭据' };
 let activeCase;
 let caseQuery = 0;
 let caseListQuery = 0;
+let caseTemplateVersion = 0;
+let caseTemplateSession = 0;
 let caseIntakeEnabled;
 let pendingVote;
 let voteSource;
@@ -38,6 +41,7 @@ function resetCases() {
   caseIntakeEnabled = undefined;
   caseQuery++;
   caseListQuery++;
+  caseTemplateSession++;
   pendingVote = voteSource = undefined;
   if (el('case-vote').open) el('case-vote').close();
   el('case-vote-facts').replaceChildren();
@@ -48,7 +52,9 @@ function resetCases() {
   display('case-title', '案件详情');
   display('case-caption', '从待办列表打开一个案件。');
   for (const id of ['case-intake', 'case-filters', 'case-template', 'case-propose', 'case-link', 'case-reopen', 'case-evidence-form']) el(id).reset();
-  el('template-case-json').value = JSON.stringify(exampleCaseTemplate, null, 2);
+  el('template-case-result').replaceChildren();
+  el('template-case-result').hidden = true;
+  loadCaseTemplate(exampleCaseTemplate);
   setEvidenceExample();
 }
 
@@ -95,6 +101,91 @@ const fields = (text) => text.split(',').map((part) => part.trim()).filter(Boole
 const caseGroup = (task) => ['investigate', 'review-operations'].includes(task) ? 'operator' : 'approver';
 const caseMember = (task) => scope.role === caseGroup(task) && activeCase.template.people[task].includes(scope.actor);
 const adminCase = () => scope.role === 'admin';
+
+function initializeCaseTemplateStages() {
+  for (const [task, title] of Object.entries(taskNames)) {
+    const stage = document.createElement('fieldset');
+    stage.append(caseText('legend', title));
+    for (const [kind, label] of [['people', '所需角色账号（用逗号分隔）'], ['sla', '时限（工作分钟）']]) {
+      const control = document.createElement('input');
+      control.id = `template-case-${kind}-${task}`;
+      control.required = true;
+      if (kind === 'sla') {
+        control.type = 'number';
+        control.min = '1';
+        control.max = '10080';
+      }
+      const field = caseText('label', label);
+      field.append(control);
+      stage.append(field);
+    }
+    el('template-case-stages').append(stage);
+  }
+}
+
+function loadCaseTemplate(template) {
+  caseTemplateVersion++;
+  const calendar = template.calendar ?? {};
+  const values = {
+    sources: template.sources.join(', '), zone: calendar.zone ?? 'UTC', opens: calendar.opens ?? 9,
+    closes: calendar.closes ?? 17, weekdays: (calendar.weekdays ?? [1, 2, 3, 4, 5]).join(', '),
+    holidays: (calendar.holidays ?? []).join(', '), escalation: template.escalation_recipient,
+    refund: template.refund_limit_minor ?? 0, workflow: template.workflow?.name ?? '',
+    'workflow-revision': template.workflow?.revision ?? '',
+  };
+  for (const [id, value] of Object.entries(values)) el('template-case-' + id).value = value;
+  for (const task of Object.keys(taskNames)) {
+    el('template-case-people-' + task).value = template.people[task].join(', ');
+    el('template-case-sla-' + task).value = template.sla_minutes[task];
+  }
+  for (const option of el('template-case-required').querySelectorAll('input')) {
+    option.checked = template.required_items.includes(option.value);
+  }
+  writeCaseTemplateJSON(template);
+}
+
+function writeCaseTemplateJSON(template) {
+  const control = el('template-case-json');
+  control.value = JSON.stringify(template, null, 2);
+  control.setCustomValidity('');
+}
+
+function caseTemplateDraft() {
+  const value = id => read('template-case-' + id);
+  const tasks = Object.keys(taskNames);
+  const workflow = value('workflow');
+  const workflowRevision = value('workflow-revision');
+  if (Boolean(workflow) !== Boolean(workflowRevision)) throw new Error('请同时填写工作流名称和修订。');
+  return {
+    sources: fields(value('sources')),
+    required_items: [...el('template-case-required').querySelectorAll('input:checked')].map(option => option.value),
+    people: Object.fromEntries(tasks.map(task => [task, fields(value('people-' + task))])),
+    sla_minutes: Object.fromEntries(tasks.map(task => [task, Number(value('sla-' + task))])),
+    calendar: { zone: value('zone'), opens: Number(value('opens')), closes: Number(value('closes')),
+      weekdays: fields(value('weekdays')).map(Number), holidays: fields(value('holidays')) },
+    escalation_recipient: value('escalation'), refund_limit_minor: Number(value('refund')),
+    workflow: workflow ? { name: workflow, revision: Number(workflowRevision) } : null,
+  };
+}
+
+function renderCaseTemplate(template, title, route) {
+  const result = el('template-case-result');
+  const facts = document.createElement('dl');
+  facts.className = 'case-facts';
+  for (const [label, value] of [
+    ['受理来源', template.sources.join('、')],
+    ['所需证据', template.required_items.map(kind => templateEvidenceLabels[kind]).join('、')],
+    ...Object.entries(taskNames).map(([task, name]) => [name, `${template.people[task].join('、')} · ${template.sla_minutes[task]} 工作分钟`]),
+    ['业务时区', template.calendar.zone],
+  ]) facts.append(caseText('dt', label), caseText('dd', value));
+  result.replaceChildren(caseText('h3', title));
+  if (route) result.append(caseText('p', route));
+  result.append(facts);
+  result.hidden = false;
+  result.focus();
+}
+
+initializeCaseTemplateStages();
 
 async function listCases() {
   if (!can('operator', 'approver', 'author')) return;
@@ -369,10 +460,8 @@ async function enterCases() {
   el('case-queue-panel').hidden = !can('operator', 'approver', 'author');
   el('case-intake-panel').hidden = !can('operator', 'trigger');
   el('case-template-panel').hidden = !adminCase();
-  if (adminCase() && Number(read('template-case-revision')) === 0) {
-    const template = JSON.parse(read('template-case-json'));
-    template.escalation_recipient = scope.actor;
-    el('template-case-json').value = JSON.stringify(template, null, 2);
+  if (adminCase() && read('template-case-escalation') === exampleCaseTemplate.escalation_recipient) {
+    el('template-case-escalation').value = scope.actor;
   }
   await listCases();
   const caseID = new URL(location.href).searchParams.get('case');
@@ -426,19 +515,64 @@ action('case-intake', 'submit', async () => {
   msg('已受理 · ' + record.case_id);
   if (can('operator')) await Promise.all([listCases(), openCase(record.case_id)]);
 });
+el('case-template').addEventListener('input', event => {
+  caseTemplateVersion++;
+  el('template-case-result').hidden = true;
+  if (event.target.id === 'template-case-json') {
+    event.target.setCustomValidity('请先将 JSON 填入表单，或用表单重新生成 JSON。');
+  }
+});
+el('case-template').addEventListener('invalid', event => {
+  const parent = event.target.closest('details');
+  if (parent) parent.open = true;
+}, true);
+action('template-case-copy', 'click', () => {
+  caseTemplateVersion++;
+  writeCaseTemplateJSON(caseTemplateDraft());
+});
+action('template-case-apply', 'click', async () => {
+  const version = caseTemplateVersion;
+  const result = await request('case-types/preview', { definition: JSON.parse(read('template-case-json')) });
+  if (version !== caseTemplateVersion) return;
+  loadCaseTemplate(result.definition);
+  renderCaseTemplate(result.definition, '已将 JSON 填入表单');
+});
 action('case-template-preview', 'click', async () => {
-  const result = await request('case-types/preview', { definition: JSON.parse(read('template-case-json')), source: read('case-source') });
-  msg((result.matches ? '匹配受理来源' : '来源不匹配') + ' · 所需证据 ' + result.required_items.join('、'));
+  if (!el('case-template').reportValidity()) return;
+  const version = caseTemplateVersion;
+  const source = read('template-case-sample');
+  const revision = read('template-case-revision');
+  const definition = caseTemplateDraft();
+  const result = await request('case-types/preview', { definition, ...(source ? { source } : {}) });
+  if (version !== caseTemplateVersion) return;
+  const match = result.matches ? '匹配受理来源' : '来源不匹配';
+  renderCaseTemplate(result.definition, '模板预演 · 基于版本 ' + revision, source ? source + ' · ' + match : '');
+  msg(source ? match : '已核对模板设置。');
 });
 action('case-template-open', 'click', async () => {
-  const result = await request('case-types/' + encodeURIComponent(read('template-case-type')));
+  const version = caseTemplateVersion;
+  const name = read('template-case-type');
+  const result = await request('case-types/' + encodeURIComponent(name));
+  if (version !== caseTemplateVersion) return;
   el('template-case-revision').value = result.case_type_rev;
-  el('template-case-json').value = JSON.stringify(result.definition, null, 2);
+  loadCaseTemplate(result.definition);
+  renderCaseTemplate(result.definition, result.case_type + ' · 版本 ' + result.case_type_rev);
 });
 action('case-template', 'submit', async () => {
-  const result = await request('case-types', { case_type: read('template-case-type'),
-    expected: Number(read('template-case-revision')), definition: JSON.parse(read('template-case-json')) });
-  el('template-case-revision').value = result.case_type_rev;
+  const version = caseTemplateVersion;
+  const session = caseTemplateSession;
+  const name = read('template-case-type');
+  const definition = caseTemplateDraft();
+  const expected = Number(read('template-case-revision'));
+  const result = await request('case-types', { case_type: name, expected, definition });
+  if (session !== caseTemplateSession) return;
+  if (name === read('template-case-type') && expected === Number(read('template-case-revision'))) {
+    el('template-case-revision').value = result.case_type_rev;
+    if (version === caseTemplateVersion) {
+      loadCaseTemplate(result.definition);
+      renderCaseTemplate(result.definition, result.case_type + ' · 已发布版本 ' + result.case_type_rev);
+    }
+  }
   await listCases();
   msg('模板版本 ' + result.case_type_rev + ' 已发布。');
 });
