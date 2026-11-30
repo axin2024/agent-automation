@@ -24,6 +24,7 @@ final class Application
     public readonly CaseAssistant $caseAssistant;
     public readonly CaseDecisions $caseDecisions;
     public readonly CaseDispatch $caseDispatch;
+    public readonly CaseEvaluations $caseEvaluations;
 
     public function __construct(public readonly Db $db, ?\Closure $caseClock = null)
     {
@@ -46,6 +47,7 @@ final class Application
         $this->caseAssistant = new CaseAssistant($caseStore, $this->caseEvidence);
         $this->caseDecisions = new CaseDecisions($caseStore, $this->caseEvidence);
         $this->caseDispatch = new CaseDispatch($caseStore);
+        $this->caseEvaluations = new CaseEvaluations($caseStore);
     }
 
     public function limits(Scope $scope, int $maxOpen, int $dailyTokens): array

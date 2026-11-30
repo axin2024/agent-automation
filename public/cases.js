@@ -41,6 +41,7 @@ let pendingVote;
 let voteSource;
 
 function resetCases() {
+  resetCaseEvaluations();
   activeCase = undefined;
   caseIntakeEnabled = undefined;
   caseQuery++;
@@ -538,6 +539,7 @@ async function mutateCase(section, data) {
 
 async function enterCases() {
   switchTab('cases');
+  el('case-evaluations-panel').hidden = !can('author', 'approver');
   el('case-queue-panel').hidden = !can('operator', 'approver', 'author');
   el('case-intake-panel').hidden = !can('operator', 'trigger');
   el('case-template-panel').hidden = !adminCase();
@@ -645,17 +647,18 @@ action('case-template', 'submit', async () => {
   const name = read('template-case-type');
   const definition = caseTemplateDraft();
   const expected = Number(read('template-case-revision'));
-  const result = await request('case-types', { case_type: name, expected, definition });
+  const stage = el('template-case-stage').checked;
+  const result = await request('case-types', { case_type: name, expected, definition, stage });
   if (session !== caseTemplateSession) return;
   if (name === read('template-case-type') && expected === Number(read('template-case-revision'))) {
     el('template-case-revision').value = result.case_type_rev;
     if (version === caseTemplateVersion) {
       loadCaseTemplate(result.definition);
-      renderCaseTemplate(result.definition, result.case_type + ' · 已发布版本 ' + result.case_type_rev);
+      renderCaseTemplate(result.definition, result.case_type + (stage ? ' · 待评测版本 ' : ' · 已发布版本 ') + result.case_type_rev);
     }
   }
   await listCases();
-  msg('模板版本 ' + result.case_type_rev + ' 已发布。');
+  msg('模板版本 ' + result.case_type_rev + (stage ? ' 已暂存。' : ' 已发布。'));
 });
 function supervisionList(id, result) {
   const root = el(id);

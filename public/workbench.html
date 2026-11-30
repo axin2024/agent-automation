@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
   <script src="/cases.js" defer></script>
+  <script src="/case-evaluations.js" defer></script>
 </head>
 <body>
   <aside class="navigation">
@@ -218,6 +219,46 @@
       </section>
     </section>
     <section id="case-workspace" hidden>
+      <details id="case-evaluations-panel" class="card" hidden>
+        <summary>售后案件评测</summary>
+        <div class="case-grid">
+          <div class="case-column">
+            <form id="evaluation-freeze">
+              <label>集合 JSON（合成或脱敏）<textarea id="evaluation-samples" rows="5" required spellcheck="false"></textarea></label>
+              <div class="actions"><button id="evaluation-example" type="button" class="secondary">载入样例</button><button>冻结集合</button></div>
+            </form>
+            <label>冻结集合<select id="evaluation-sets"><option value="">选择集合</option></select></label>
+            <dl id="evaluation-set-info" class="case-overview" aria-live="polite"></dl>
+            <form id="evaluation-plan">
+              <label>售后模板<input id="evaluation-template" value="returns" list="case-types" required></label>
+              <div class="two"><label>基线版本<input id="evaluation-baseline" type="number" min="1" value="1" required></label>
+                <label>候选版本<input id="evaluation-candidate" type="number" min="1" value="2" required></label></div>
+              <label>模型版本<select id="evaluation-model"><option value="after-sales-rules-v1">售后规则 v1（隔离模拟）</option></select></label>
+              <div class="two"><label>最低正确率 %<input id="evaluation-accuracy" type="number" min="0.01" max="100" step="0.01" value="90" required></label>
+                <label>高风险样本至少<input id="evaluation-risk" type="number" min="0" value="2" required></label></div>
+              <label>模拟单位上限<input id="evaluation-budget" type="number" min="0" value="20" required></label>
+              <div class="actions"><button class="secondary">预览运行</button><button id="evaluation-start" type="button" hidden>开始评测</button></div>
+            </form>
+            <dl id="evaluation-plan-info" class="case-overview" aria-live="polite"></dl>
+          </div>
+          <div class="case-column">
+            <label>评测报告<select id="evaluation-runs"><option value="">选择评测</option></select></label>
+            <dl id="evaluation-summary" class="case-overview" aria-live="polite"></dl>
+            <div id="evaluation-controls" class="actions" hidden>
+              <button id="evaluation-advance" type="button">运行下一批</button>
+              <button id="evaluation-pause" type="button" class="secondary">暂停</button>
+              <button id="evaluation-resume" type="button" class="secondary" hidden>继续</button>
+            </div>
+            <div id="evaluation-rows" class="case-items"></div>
+            <form id="evaluation-release" hidden>
+              <label>发布理由<input id="evaluation-reason" maxlength="160" required></label>
+              <div class="actions"><button id="evaluation-publish" value="release">审批并发布</button>
+                <button id="evaluation-rollback" value="rollback" class="secondary">回退到基线</button></div>
+            </form>
+            <div id="evaluation-releases" class="case-items"></div>
+          </div>
+        </div>
+      </details>
       <div class="case-grid">
         <div class="case-column">
           <section id="case-queue-panel" class="card">
@@ -286,6 +327,7 @@
                 </div>
               </details>
               <label>预演来源<input id="template-case-sample" value="after-sales" maxlength="64"></label>
+              <label class="case-check"><input id="template-case-stage" type="checkbox"> 保存为待评测候选</label>
               <div class="actions">
                 <button id="case-template-preview" type="button" class="secondary">预演</button>
                 <button id="case-template-open" type="button" class="secondary">读取最新</button>

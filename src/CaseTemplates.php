@@ -22,50 +22,75 @@ final class CaseTemplates
             'matches' => $source === null || in_array(Values::identifier($source, 'source'), $definition['sources'], true)];
     }
 
-    public function publish(Scope $scope, string $name, int $expected, array $input): array
+    public function publish(Scope $scope, string $name, int $expected, array $input, bool $stage = false): array
     {
         $scope->require('admin');
         $definition = $this->normalize($scope, $input);
-        return $this->db->transaction(function () use ($scope, $name, $expected, $definition): array {
+        return $this->db->transaction(function () use ($scope, $name, $expected, $definition, $stage): array {
             $this->db->one('SELECT tenant FROM tenants WHERE tenant=? FOR UPDATE', [$scope->tenant]);
             $prior = $this->db->one('SELECT revision, definition FROM case_type_versions
                 WHERE tenant=? AND environment=? AND case_type=? ORDER BY revision DESC LIMIT 1', [...$scope->keys(), $name]);
             $current = $prior['revision'] ?? 0;
+            $active = $this->db->one('SELECT template_revision FROM case_template_active WHERE tenant=? AND environment=? AND case_type=? FOR UPDATE',
+                [...$scope->keys(), $name]);
+            if (($stage && ($current === 0 || !in_array('after-sales', $definition['sources'], true))) || (!$stage && $active !== null)) {
+                throw Problem::conflict('Evaluation-managed after-sales templates require a baseline and staged candidates.');
+            }
             if ($expected !== $current) {
                 throw Problem::conflict('The case template revision changed.');
             }
             if ($prior !== null && Values::digest(Values::decode($prior['definition'])) === Values::digest($definition)) {
-                return ['case_type' => $name, 'case_type_rev' => $current, 'definition' => $definition];
+                if ($stage && ($active === null || $current === $active['template_revision'])) {
+                    throw Problem::conflict('A candidate must differ from the active template.');
+                }
+                return ['case_type' => $name, 'case_type_rev' => $current, 'definition' => $definition, 'staged' => $stage];
             }
             $revision = $current + 1;
             $this->db->exec('INSERT INTO case_type_versions(tenant,environment,case_type,revision,definition,actor)
                 VALUES(?,?,?,?,?,?)', [...$scope->keys(), $name, $revision, Values::json($definition), $scope->actor]);
+            if ($stage && $active === null) {
+                $this->db->exec('INSERT INTO case_template_active(tenant,environment,case_type,template_revision) VALUES(?,?,?,?)',
+                    [...$scope->keys(), $name, $current]);
+            }
             $this->db->exec('INSERT INTO case_intake_policy(tenant,environment,enabled) VALUES(?,?,1)
                 ON DUPLICATE KEY UPDATE enabled=enabled', $scope->keys());
-            $this->db->audit($scope, 'case-template-published', $name, ['case_type_rev' => $revision]);
-            return ['case_type' => $name, 'case_type_rev' => $revision, 'definition' => $definition];
+            $this->db->audit($scope, $stage ? 'case-template-staged' : 'case-template-published', $name, ['case_type_rev' => $revision]);
+            return ['case_type' => $name, 'case_type_rev' => $revision, 'definition' => $definition, 'staged' => $stage];
         });
     }
 
     public function get(Scope $scope, string $name, ?int $revision = null): array
     {
         $parameters = [...$scope->keys(), $name];
-        $sql = 'SELECT case_type, revision AS case_type_rev, definition FROM case_type_versions
-            WHERE tenant=? AND environment=? AND case_type=?';
+        $sql = 'SELECT v.case_type, v.revision AS case_type_rev, v.definition FROM case_type_versions v
+            LEFT JOIN case_template_active a USING(tenant,environment,case_type)
+            WHERE v.tenant=? AND v.environment=? AND v.case_type=?';
         if ($revision !== null) {
-            $sql .= ' AND revision=?';
+            $sql .= ' AND v.revision=?';
             $parameters[] = $revision;
+        } else {
+            $sql .= ' AND (a.template_revision IS NULL OR v.revision=a.template_revision)';
         }
         $row = $this->db->one($sql . ' ORDER BY revision DESC LIMIT 1', $parameters) ?? throw Problem::missing();
         $row['definition'] = Values::decode($row['definition']);
         return $row;
     }
 
+    public function versions(Scope $scope, string $name): array
+    {
+        $scope->require('author', 'approver');
+        return $this->db->all('SELECT v.revision,IF(a.template_revision IS NULL,NULL,v.revision=a.template_revision) AS active
+            FROM case_type_versions v LEFT JOIN case_template_active a USING(tenant,environment,case_type)
+            WHERE v.tenant=? AND v.environment=? AND v.case_type=? ORDER BY v.revision DESC LIMIT 100',
+            [...$scope->keys(), $name]);
+    }
+
     public function list(Scope $scope): array
     {
         $scope->require('operator', 'approver', 'author');
-        return $this->db->all('SELECT case_type, MAX(revision) AS case_type_rev FROM case_type_versions
-            WHERE tenant=? AND environment=? GROUP BY case_type ORDER BY case_type LIMIT 200', $scope->keys());
+        return $this->db->all('SELECT v.case_type,COALESCE(MAX(a.template_revision),MAX(v.revision)) AS case_type_rev FROM case_type_versions v
+            LEFT JOIN case_template_active a USING(tenant,environment,case_type)
+            WHERE v.tenant=? AND v.environment=? GROUP BY v.case_type ORDER BY v.case_type LIMIT 200', $scope->keys());
     }
 
     private function normalize(Scope $scope, array $input): array

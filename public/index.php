@@ -29,7 +29,7 @@ try {
     }
     $app = new Application(Db::connect());
     if ($path === '/api/health' && $method === 'GET') {
-        if ($app->db->one('SELECT version FROM schema_migrations WHERE version=7') === null) {
+        if ($app->db->one('SELECT version FROM schema_migrations WHERE version=8') === null) {
             throw new Problem(503, 'unavailable', 'Workspace migrations are required.');
         }
         respond(['status' => 'ready']);

@@ -15,7 +15,7 @@ function caseRoutes(Application $app, Scope $scope, string $method, string $path
             respond($app->caseTemplates->list($scope));
         }
         respond($app->caseTemplates->publish($scope, Values::identifier($input['case_type'] ?? null, 'case_type'),
-            intField($input, 'expected', 0), arrayField($input, 'definition')), 201);
+            intField($input, 'expected', 0), arrayField($input, 'definition'), isset($input['stage']) && boolField($input, 'stage')), 201);
     }
     if ($path === '/api/case-types/preview' && $method === 'POST') {
         respond($app->caseTemplates->preview($scope, arrayField($input, 'definition'), $input['source'] ?? null));
@@ -32,6 +32,12 @@ function caseRoutes(Application $app, Scope $scope, string $method, string $path
     }
     if ($path === '/api/cases/preflight' && $method === 'GET') {
         respond($app->cases->preflight($scope));
+    }
+    if (str_starts_with($path, '/api/cases/evaluat')) {
+        caseEvaluationRoutes($app, $scope, $method, $path, $input, $key);
+    }
+    if ($method === 'GET' && preg_match('~^/api/case-types/([a-z][a-z0-9_-]{0,63})/versions$~D', $path, $parts)) {
+        respond($app->caseTemplates->versions($scope, $parts[1]));
     }
     if ($path === '/api/cases') {
         if ($method === 'POST') {
@@ -101,6 +107,46 @@ function caseRoutes(Application $app, Scope $scope, string $method, string $path
             case 'reopen':
                 respond($app->cases->reopen($scope, $id, $key, $input));
         }
+    }
+    throw Problem::missing();
+}
+
+function caseEvaluationRoutes(Application $app, Scope $scope, string $method, string $path, array $input, mixed $key): never
+{
+    $evaluations = $app->caseEvaluations;
+    if ($path === '/api/cases/evaluation-sets') {
+        if ($method === 'GET') {
+            respond($evaluations->datasets($scope));
+        }
+        respond($evaluations->freeze($scope, $key, $input), 201);
+    }
+    if ($method === 'GET' && preg_match('~^/api/cases/evaluation-sets/([a-f0-9]{32})$~D', $path, $parts)) {
+        respond($evaluations->dataset($scope, $parts[1]));
+    }
+    if ($path === '/api/cases/evaluations') {
+        if ($method === 'GET') {
+            respond($evaluations->recent($scope));
+        }
+        respond($evaluations->start($scope, $key, $input, false), 201);
+    }
+    if ($path === '/api/cases/evaluations/preview' && $method === 'POST') {
+        respond($evaluations->start($scope, $key, $input, true));
+    }
+    if (!preg_match('~^/api/cases/evaluations/([a-f0-9]{32})(?:/(advance|retry|pause|resume|release|rollback))?$~D', $path, $parts)) {
+        throw Problem::missing();
+    }
+    $id = $parts[1];
+    $action = $parts[2] ?? '';
+    if ($method === 'GET' && $action === '') {
+        respond($evaluations->report($scope, $id));
+    }
+    if ($method === 'POST' && $action !== '') {
+        respond(match ($action) {
+            'advance' => $evaluations->execute($scope, $key, $id, intField($input, 'limit', 1, 10)),
+            'retry' => $evaluations->execute($scope, $key, $id, 1, stringField($input, 'sample_id', 64)),
+            'pause', 'resume' => $evaluations->setPaused($scope, $key, $id, $action === 'pause'),
+            'release', 'rollback' => $evaluations->release($scope, $key, $id, $input, $action === 'rollback'),
+        });
     }
     throw Problem::missing();
 }

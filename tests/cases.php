@@ -266,6 +266,6 @@ caseCheck($app->caseDispatch->pump() && !$app->caseDispatch->pump(), 'second rou
 $history = array_values(array_filter($app->caseDecisions->list($supervisor, $case), static fn ($row) => $row['state'] === 'executed'));
 caseCheck(count($history) === 2 && $history[0]['case_round'] === 2 && $history[1]['receipt_id'] === $executed['receipt_id'] &&
     $history[0]['receipt_id'] !== $history[1]['receipt_id'], 'two preserved decision and receipt chains');
-echo Values::json(['schema' => 7, 'parallel_reviews' => 2, 'weekend_notifications' => 0, 'monday_notifications' => 1,
+echo Values::json(['schema' => 8, 'parallel_reviews' => 2, 'weekend_notifications' => 0, 'monday_notifications' => 1,
     'receipts' => count($history), 'amount_minor' => $executed['outcome']['amount_minor'], 'final_state' => 'closed',
     'tested' => ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11', 'A12']] + $fixtureState), PHP_EOL;
