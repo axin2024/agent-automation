@@ -25,6 +25,8 @@ final class Application
     public readonly CaseDecisions $caseDecisions;
     public readonly CaseDispatch $caseDispatch;
     public readonly CaseEvaluations $caseEvaluations;
+    public readonly CaseRollouts $caseRollouts;
+    public readonly CaseModelCalls $caseModelCalls;
 
     public function __construct(public readonly Db $db, ?\Closure $caseClock = null)
     {
@@ -41,13 +43,15 @@ final class Application
             new DraftModel($this->connections), $this->approvals, $this->deliveries);
         $this->caseTemplates = new CaseTemplates($db, $this->flows);
         $caseStore = new CaseStore($db, $this->caseTemplates, $caseClock);
-        $this->cases = new Cases($caseStore);
+        $this->caseEvaluations = new CaseEvaluations($caseStore);
+        $this->caseRollouts = new CaseRollouts($caseStore,$this->caseEvaluations);
+        $this->caseModelCalls = new CaseModelCalls($caseStore,$this->caseRollouts);
+        $this->cases = new Cases($caseStore,$this->caseRollouts);
         $this->caseEvidence = new CaseEvidence($caseStore);
         $this->caseAssignments = new CaseAssignments($caseStore, $this->caseEvidence);
         $this->caseAssistant = new CaseAssistant($caseStore, $this->caseEvidence);
         $this->caseDecisions = new CaseDecisions($caseStore, $this->caseEvidence);
         $this->caseDispatch = new CaseDispatch($caseStore);
-        $this->caseEvaluations = new CaseEvaluations($caseStore);
     }
 
     public function limits(Scope $scope, int $maxOpen, int $dailyTokens): array

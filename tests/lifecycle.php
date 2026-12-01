@@ -16,7 +16,7 @@ $db = Db::connect();
 expect($db->migrate(1) === [1], 'fresh version 1');
 $app = new Application($db);
 $credential = $app->access->provision('demo', 'test', 'coordinator', 'admin', 2);
-expect($db->migrate(2) === [2] && $db->migrate() === [3, 4, 5, 6, 7, 8], 'forward migrations to versions 2 through 8');
+expect($db->migrate(2) === [2] && $db->migrate() === [3, 4, 5, 6, 7, 8, 9], 'forward migrations to version 9');
 $admin = $app->access->identify('Bearer ' . $credential['token']);
 $author = makeScope($app, 'demo', 'test', 'author', 'author');
 $operator = makeScope($app, 'demo', 'test', 'operator', 'operator');

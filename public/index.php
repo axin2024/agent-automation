@@ -17,9 +17,9 @@ header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
 header('Cache-Control: no-store');
-if ($path === '/' && $method === 'GET') {
+if (in_array($path, ['/', '/model-rollouts'], true) && $method === 'GET') {
     header('Content-Type: text/html; charset=utf-8');
-    readfile(__DIR__ . '/workbench.html');
+    readfile(__DIR__ . ($path === '/' ? '/workbench.html' : '/model-rollouts.html'));
     exit;
 }
 header('Content-Type: application/json; charset=utf-8');
@@ -29,7 +29,7 @@ try {
     }
     $app = new Application(Db::connect());
     if ($path === '/api/health' && $method === 'GET') {
-        if ($app->db->one('SELECT version FROM schema_migrations WHERE version=8') === null) {
+        if ($app->db->one('SELECT version FROM schema_migrations WHERE version=9') === null) {
             throw new Problem(503, 'unavailable', 'Workspace migrations are required.');
         }
         respond(['status' => 'ready']);
@@ -45,6 +45,10 @@ try {
     }
     $scope = $app->access->identify($authorization);
     $input = $method === 'POST' ? input() : [];
+    if (str_starts_with($path, '/api/model-rollouts')) {
+        require dirname(__DIR__) . '/src/model-rollout-routes.php';
+        modelRolloutRoutes($app, $scope, $method, $path, $input);
+    }
     if (str_starts_with($path, '/api/cases') || str_starts_with($path, '/api/case-types')) {
         caseRoutes($app, $scope, $method, $path, $input);
     }

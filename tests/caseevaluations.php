@@ -35,7 +35,7 @@ if ($previous !== '') {
     caseCheck(proc_close($child) === 0 && is_string($output), 'old application seeded a case');
     $upgrade = Values::decode($output);
 }
-caseCheck($db->migrate() === ($upgrade ? [8] : range(1, 8)), 'expected clean or upgrade migration');
+caseCheck($db->migrate() === ($upgrade ? [8, 9] : range(1, 9)), 'expected clean or upgrade migration');
 $members = caseCredentials($app, 'evaluation-fixture');
 $admin = $members['supervisor']['scope'];
 $author = $members['unassigned']['scope'];
@@ -153,6 +153,6 @@ if ($browser) {
         proc_close($server);
     }
 }
-echo Values::json(['case' => 'AUA-01–06', 'schema' => 8, 'previous_schema' => $upgrade ? 7 : null, 'input_set' => $set['digest'],
+echo Values::json(['case' => 'AUA-01–06', 'schema' => (int)$db->one('SELECT MAX(version) AS v FROM schema_migrations')['v'], 'previous_schema' => $upgrade ? 7 : null, 'input_set' => $set['digest'],
     'candidate_accuracy_bp' => 9000, 'missing_high_risk' => ['sample-1'], 'candidate_units' => 20,
     'real_effects' => 0, 'budget_completed' => 2, 'published' => $published, 'rollback' => $rollback]), PHP_EOL;

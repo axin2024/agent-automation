@@ -38,7 +38,7 @@ $before = (new Application($db))->cases->preflight(new AgentAutomation\Scope('up
 check($before['ownership_conflicts'] === 0 && count($before['legacy_pending']) === 1 && $before['legacy_pending'][0]['id'] === $old['run'],
     'preflight detects pending work and checks its tenant-scoped workflow');
 $migration = $db->migrate();
-check($migration === range($previousSchema + 1, 7) && $db->migrate() === [], 'upgrade old schema without rewriting previous checksums');
+check($migration === range($previousSchema + 1, 9) && $db->migrate() === [], 'upgrade old schema without rewriting previous checksums');
 $app = new Application($db);
 $scope = $app->access->identify('Bearer ' . $old['token']);
 $id = $old['run'];

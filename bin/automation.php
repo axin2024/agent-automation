@@ -69,7 +69,7 @@ function work(Application $app, int $steps): int
 {
     $processed = 0;
     $lanes = [$app->deliveries->pump(...), $app->engine->step(...),
-        $app->caseDispatch->pump(...), $app->cases->escalate(...)];
+        $app->caseDispatch->pump(...), $app->cases->escalate(...), $app->caseModelCalls->pump(...)];
     while ($processed < $steps) {
         $previous = $processed;
         foreach ($lanes as $lane) {

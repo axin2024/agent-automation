@@ -6,6 +6,8 @@ v2.0 增加跨日售后案件。调查员补齐证据，运营和财务分别复
 
 ## 独立运行
 
+案件工作台的「模型灰度与接管」可将已完成的离线评测送入影子运行，按名单为新案固定模板，并在停用时移交在途案件。[配置、计量与技术验收](docs/model-rollouts-v5.md)
+
 需要 PHP 8.2 及以上、`pdo_mysql`、`curl`、`mbstring`、`openssl` 和 MySQL 8.4。使用 Docker Compose 时，复制 `.env.example` 为 `.env`，为 MySQL 配置两个不同的随机密码，并填入 `openssl rand -hex 32` 生成的加密密钥。
 
 ```sh

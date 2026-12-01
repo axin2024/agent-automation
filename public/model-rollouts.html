@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>模型灰度与接管 · Agent Automation</title><link rel="stylesheet" href="/model-rollouts.css"><script defer src="/model-rollouts.js"></script></head>
+<body><header><a href="/">← 案件工作台</a><h1>模型灰度与接管</h1>
+<form id="connect"><label>环境凭据<input name="token" type="password" required autocomplete="off"></label><button>连接工作区</button></form></header>
+<main><p id="status" role="status">连接后查看授权与案件。</p>
+<section><h2>模型授权</h2><div id="runs"></div><details><summary>创建授权</summary><form id="create">
+<label>已完成的离线评测编号<input name="evaluation" required pattern="[a-f0-9]{32}"></label>
+<label>后端<select name="backend"><option value="replay">录制回放</option><option value="local">本地推理</option></select></label>
+<label>调用目的<input name="purpose" required maxlength="180"></label>
+<fieldset><legend>允许发送的案件字段</legend><label><input type="checkbox" name="fields" value="category" checked>类别</label><label><input type="checkbox" name="fields" value="amount_minor">金额</label><label><input type="checkbox" name="fields" value="risk">风险</label></fieldset>
+<label>输入单价 / 千 token<input name="input_rate" type="number" min="0" value="1" required></label>
+<label>输出单价 / 千 token<input name="output_rate" type="number" min="0" value="4" required></label>
+<label>预算 / 千分之一单位<input name="budget_milli" type="number" min="1" value="100000" required></label><button>授权并冻结</button></form></details></section>
+<section id="detail" hidden><h2 id="title"></h2><p id="totals"></p><div id="actions"></div>
+<h3>案件分组</h3><div id="routes"></div><h3>人工接管</h3><div id="handoffs"></div><h3>逐案建议与复核</h3><div id="requests"></div></section></main></body></html>

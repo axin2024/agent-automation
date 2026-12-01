@@ -6,7 +6,7 @@ namespace AgentAutomation;
 
 final class Cases
 {
-    public function __construct(private CaseStore $store)
+    public function __construct(private CaseStore $store, private ?CaseRollouts $rollouts = null)
     {
     }
 
@@ -33,7 +33,8 @@ final class Cases
             if (!($policy['enabled'] ?? false)) {
                 throw new Problem(503, 'case-intake-paused', 'This workspace is not accepting new cases.');
             }
-            $template = $this->store->templates->get($scope, $reference['case_type']);
+            $route = $this->rollouts?->routing($scope,$reference);
+            $template = $this->store->templates->get($scope, $reference['case_type'],$route['revision']??null);
             $definition = $template['definition'];
             if (!in_array($reference['source'], $definition['sources'], true)) {
                 throw Problem::invalid('This source is unavailable for the case type.');
@@ -47,6 +48,7 @@ final class Cases
             ]);
             $result = $this->external($scope, $reference, $signature);
             if ($result['case_id'] === $id) {
+                if($route!==null){$this->rollouts->recordRouting($scope,$id,$route);}
                 $this->store->createTask($scope, $id, 1, 'investigate', $definition);
                 $this->store->event($scope, 'case-opened', $id, ['case_type_rev' => $template['case_type_rev'], 'case_round' => 1]);
             }
@@ -105,6 +107,9 @@ final class Cases
         $parameters = [...$scope->keys(), $id];
         $db = $this->store->db;
         $row['template'] = $this->store->template($scope, $row);
+        if ($this->rollouts !== null) {
+            $row['model_route'] = $db->one('SELECT rollout,branch,template_revision FROM case_model_routes WHERE tenant=? AND environment=? AND case_id=?', $parameters);
+        }
         $row['assignments'] = $db->all('SELECT case_round,task_role,assignment_id,assignee,delegate,delegated_until,
             lease_rev,state,due_at,handoff,completed_by,evidence_rev FROM case_assignments
             WHERE tenant=? AND environment=? AND case_id=? ORDER BY case_round, task_role', $parameters);
